@@ -377,11 +377,11 @@ def test_heartbeat_fake_tv_and_power_buttons(client, tmp_path):
 
 def test_tv_token_and_unknown_screen(client, monkeypatch):
     login(client)
-    monkeypatch.setenv("TV_API_TOKEN", "secret-token")
+    monkeypatch.setenv("TV_API_TOKEN", "alternate-test-token")
     assert client.get("/api/tv/sync?screen_id=main").status_code == 401
-    allowed = client.get("/api/tv/sync?screen_id=main", headers={"X-TV-Token": "secret-token"})
+    allowed = client.get("/api/tv/sync?screen_id=main", headers={"X-TV-Token": "alternate-test-token"})
     assert allowed.status_code == 200
-    assert client.get("/api/tv/sync?screen_id=missing", headers={"X-TV-Token": "secret-token"}).status_code == 404
+    assert client.get("/api/tv/sync?screen_id=missing", headers={"X-TV-Token": "alternate-test-token"}).status_code == 404
     created = client.post("/api/screens", json={"id": "lobby", "name": "走廊屏"}, headers=HEADERS)
     assert created.status_code == 200
     duplicate = client.post("/api/screens", json={"id": "lobby", "name": "走廊屏"}, headers=HEADERS)

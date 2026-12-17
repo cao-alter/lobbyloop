@@ -71,6 +71,8 @@ class Settings:
             raise ValueError("TV_API_TOKEN is required")
         if not self.tv_api_token.isascii() or not self.tv_api_token.isprintable():
             raise ValueError("TV_API_TOKEN must use printable ASCII characters for the player header")
+        if len(self.tv_api_token) < 16 or len(set(self.tv_api_token)) == 1:
+            raise ValueError("TV_API_TOKEN needs at least 16 characters and cannot repeat only one character")
         if self.tv_api_token == self.admin_password.strip():
             raise ValueError("TV_API_TOKEN and ADMIN_PASSWORD must be different")
 

@@ -90,3 +90,44 @@ def test_success_resets_source_failures(client):
     login(client)
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM login_failures").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("weak", ["x", " 123456789012345 ", "0" * 32])
+def test_weak_player_token_rejected(monkeypatch, weak):
+    monkeypatch.setenv("ADMIN_PASSWORD", ADMIN_PASSWORD)
+    monkeypatch.setenv("TV_API_TOKEN", weak)
+    with pytest.raises(ValueError, match="TV_API_TOKEN"):
+        auth.get_settings().validate_credentials()
+
+
+def test_player_token_boundary(monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", ADMIN_PASSWORD)
+    monkeypatch.setenv("TV_API_TOKEN", "ab" * 8)
+    auth.get_settings().validate_credentials()
+
+
+def test_password_change_invalidates_cookie_and_bearer(client, monkeypatch):
+    login(client)
+    original = client.cookies.get(auth.COOKIE)
+    bearer = {"Authorization": f"Bearer {original}"}
+    with TestClient(create_app()) as restarted:
+        assert restarted.get("/api/me", headers=bearer).status_code == 200
+    updated = "another-test-password"
+    monkeypatch.setenv("ADMIN_PASSWORD", updated)
+    with TestClient(create_app()) as changed:
+        assert client.get("/api/me").status_code == 401
+        assert changed.get("/api/me", headers=bearer).status_code == 401
+        assert changed.post("/api/login", json={"password": updated}, headers=HEADERS).status_code == 200
+        assert changed.get("/api/me").status_code == 200
+        assert changed.get("/api/me", headers=bearer).status_code == 401
+        assert changed.get("/api/tv/sync", headers=TV_HEADERS).status_code == 200
+
+
+def test_old_plaintext_session_cannot_authenticate(client):
+    with connect() as conn:
+        conn.execute("INSERT INTO sessions VALUES ('previous', '2026-01-01', '2099-01-01T00:00:00Z')")
+    assert client.get("/api/me", headers={"Authorization": "Bearer previous"}).status_code == 401
+    login(client)
+    with connect() as conn:
+        stored = [row[0] for row in conn.execute("SELECT token FROM sessions")]
+    assert client.cookies.get(auth.COOKIE) not in stored

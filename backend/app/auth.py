@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import math
+import secrets
 from time import time
 
 from fastapi import HTTPException, Request, Response
@@ -60,7 +61,15 @@ def login(password: str, ip: str) -> str:
     # Commit the failure before raising, and release the DB lock before creating a session.
     if not valid:
         raise HTTPException(status_code=401, detail="密码不正确")
-    return create_session(settings.session_days)
+    token = secrets.token_urlsafe(32)
+    create_session(_session_key(token, expected), settings.session_days)
+    return token
+
+
+def _session_key(token: str, password: str) -> str:
+    # Bind the lookup to both secrets. SQLite stores neither the bearer token
+    # nor a standalone password verifier. Legacy plaintext sessions fail closed.
+    return "v2:" + hmac.digest(token.encode(), password.encode(), "sha256").hex()
 
 
 def token_from(request: Request) -> str:
@@ -76,7 +85,7 @@ def require_admin(request: Request) -> None:
         if request.headers.get("x-requested-with") != "signage":
             raise HTTPException(status_code=403, detail="缺少管理请求头")
     token = token_from(request)
-    if not token or not session_valid(token):
+    if not token or not session_valid(_session_key(token, get_settings().admin_password)):
         raise HTTPException(status_code=401, detail="请先登录")
 
 
@@ -102,7 +111,7 @@ def clear_session_cookie(request: Request, response: Response) -> None:
 
 
 def logout(request: Request) -> None:
-    delete_session(token_from(request))
+    delete_session(_session_key(token_from(request), get_settings().admin_password))
 
 
 def require_tv(request: Request) -> None:
