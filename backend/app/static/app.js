@@ -32,6 +32,7 @@ const ACTION = {
 };
 
 let powerTimer = 0;
+let pageVersion = 0;
 
 const state = {
   me: null,
@@ -91,6 +92,7 @@ function pill(status) {
 }
 
 async function api(path, options = {}) {
+  const version = pageVersion;
   const headers = { "X-Requested-With": "signage" };
   let body;
   if (options.form) {
@@ -115,7 +117,10 @@ async function api(path, options = {}) {
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith("/api/login")) state.me = null;
+    if (response.status === 401 && state.me && version === pageVersion && path !== "/api/login") {
+      state.me = null;
+      await loadRoute();
+    }
     const detail = data && data.detail;
     throw new Error(typeof detail === "string" ? detail : "请求失败");
   }
@@ -155,25 +160,6 @@ function parseHash() {
   if (parts[0] === "screens" && parts[1]) return { name: "screen", param: parts[1] };
   if (parts[0] === "screens") return { name: "screens" };
   return { name: "dashboard" };
-}
-
-function setPoll() {
-  clearInterval(state.timer);
-  state.timer = null;
-  if (state.me && state.view === "dashboard") {
-    state.timer = setInterval(async () => {
-      if (state.view !== "dashboard" || !state.me) return;
-      try {
-        const dashboard = await api("/api/dashboard");
-        if (state.view !== "dashboard" || !state.me) return;
-        state.data = dashboard;
-        state.error = "";
-        render();
-      } catch (error) {
-        if (!state.me) render();
-      }
-    }, 20000);
-  }
 }
 
 function flash(message) {
@@ -589,7 +575,7 @@ function screenListHtml() {
       <p class="quiet">每台电视使用一个独立编号。请在播放器中填写相同的编号。</p></div></div>
     <form class="panel create" data-form="create-screen">
       <label class="field">屏幕编号
-        <input name="id" required placeholder="例如 lobby" pattern="[a-z][a-z0-9-]{0,31}" title="以小写字母开头，限小写字母、数字和短横线，最多 32 个字符" />
+        <input name="id" required placeholder="例如 lobby" pattern="[a-z][a-z0-9\\-]{0,31}" title="以小写字母开头，限小写字母、数字和短横线，最多 32 个字符" />
       </label>
       <label class="field">屏幕名称 <input name="name" required placeholder="例如走廊屏" /></label>
       <button class="btn" type="submit">${icon("plus")}添加屏幕</button>
@@ -723,50 +709,55 @@ function screenHtml() {
     </section>`;
 }
 
-async function loadRoute() {
+async function readPage({ name, param }) {
+  if (name === "playlist") {
+    const [data, media, screens] = await Promise.all([
+      api(`/api/playlists/${encodeURIComponent(param)}`), api("/api/media"), api("/api/screens"),
+    ]);
+    return { data, media: media.media, screens: screens.screens };
+  }
+  const path = name === "screen" ? `screens/${encodeURIComponent(param)}` : name;
+  return { data: await api(`/api/${path}`) };
+}
+
+async function loadRoute(background = false) {
+  // Every navigation or refresh invalidates older responses, even A -> B -> A.
+  const version = ++pageVersion;
+  clearTimeout(state.timer);
+  window.clearInterval(powerTimer);
   const route = parseHash();
   const changed = state.view !== route.name || state.param !== (route.param || "");
-  if (changed) {
+  const confirm = document.querySelector("#confirm");
+  if (confirm.open) confirm.close("cancel");
+  if (changed || !state.me) {
     state.data = null;
+    state.media = [];
+    state.screens = [];
+    state.error = "";
+    state.flash = "";
     document.querySelector("#preview").close();
     window.scrollTo(0, 0);
   }
   state.view = route.name;
   state.param = route.param || "";
-  if (!state.me) {
-    state.loading = false;
-    render();
-    setPoll();
-    return;
-  }
-  state.loading = true;
-  render();
+  state.loading = Boolean(state.me);
+  if (!background || !state.me) render();
+  if (!state.me) return;
   try {
-    if (state.view === "dashboard") state.data = await api("/api/dashboard");
-    else if (state.view === "media") state.data = await api("/api/media");
-    else if (state.view === "playlists") state.data = await api("/api/playlists");
-    else if (state.view === "screens") state.data = await api("/api/screens");
-    else if (state.view === "playlist") {
-      const [playlist, media, screens] = await Promise.all([
-        api(`/api/playlists/${state.param}`),
-        api("/api/media"),
-        api("/api/screens"),
-      ]);
-      state.data = playlist;
-      state.media = media.media;
-      state.screens = screens.screens;
-    } else if (state.view === "screen") {
-      state.data = await api(`/api/screens/${state.param}`);
-    }
+    const page = await readPage(route);
+    if (version !== pageVersion) return;
+    Object.assign(state, page);
     state.error = "";
   } catch (error) {
+    if (version !== pageVersion) return;
     state.error = error.message;
-    if (!state.me) state.data = null;
-  } finally {
-    state.loading = false;
-    render();
-    setPoll();
   }
+  state.loading = false;
+  render();
+  if (state.view === "dashboard" && state.me) {
+    state.timer = setTimeout(() => loadRoute(true), 20000);
+  }
+  return !state.error;
 }
 
 function formDays(form) {
@@ -800,6 +791,7 @@ async function onSubmit(event) {
   const form = event.target.closest("form[data-form]");
   if (!form) return;
   event.preventDefault();
+  const version = pageVersion;
   const kind = form.dataset.form;
   const submit = form.querySelector("button[type=submit]");
   if (submit) submit.disabled = true;
@@ -814,13 +806,13 @@ async function onSubmit(event) {
     }
     if (kind === "create-playlist") {
       const created = await api("/api/playlists", { method: "POST", body: { name: new FormData(form).get("name") } });
-      location.hash = `#/playlists/${created.id}`;
+      if (version === pageVersion) location.hash = `#/playlists/${created.id}`;
       return;
     }
     if (kind === "create-screen") {
       const data = new FormData(form);
       const created = await api("/api/screens", { method: "POST", body: { id: data.get("id"), name: data.get("name") } });
-      location.hash = `#/screens/${created.id}`;
+      if (version === pageVersion) location.hash = `#/screens/${created.id}`;
       return;
     }
     if (kind === "playlist") {
@@ -837,14 +829,12 @@ async function onSubmit(event) {
           screen_ids: [...form.querySelectorAll("input[name=screen]:checked")].map((node) => node.value),
         },
       });
-      await loadRoute();
-      flash("排期已保存");
+      if (version === pageVersion && await loadRoute()) flash("排期已保存");
       return;
     }
     if (kind === "item") {
       await api(`/api/items/${form.dataset.id}`, { method: "PUT", body: itemBody(form) });
-      await loadRoute();
-      flash("这条内容已保存");
+      if (version === pageVersion && await loadRoute()) flash("这条内容已保存");
       return;
     }
     if (kind === "add-item") {
@@ -853,13 +843,12 @@ async function onSubmit(event) {
         method: "POST",
         body: { media_id: mediaId, duration_sec: null, weekdays: [0, 1, 2, 3, 4, 5, 6] },
       });
-      await loadRoute();
-      flash("已加入排期");
+      if (version === pageVersion && await loadRoute()) flash("已加入排期");
       return;
     }
     if (kind === "screen") {
       const data = new FormData(form);
-      state.data = await api(`/api/screens/${state.param}`, {
+      const detail = await api(`/api/screens/${state.param}`, {
         method: "PUT",
         body: {
           name: data.get("name"),
@@ -873,22 +862,26 @@ async function onSubmit(event) {
           notes: data.get("notes") || "",
         },
       });
+      if (version !== pageVersion) return;
+      state.data = detail;
       state.error = "";
       render();
       flash("屏幕已保存");
       return;
     }
     if (kind === "schedule") {
-      state.data = await api(`/api/screens/${state.param}/schedule`, {
+      const detail = await api(`/api/screens/${state.param}/schedule`, {
         method: "PUT",
         body: { days: formDays(form) },
       });
+      if (version !== pageVersion) return;
+      state.data = detail;
       state.error = "";
       render();
       flash("开关机时间已保存");
     }
   } catch (error) {
-    showError(error.message);
+    if (version === pageVersion) showError(error.message);
   } finally {
     if (submit) submit.disabled = false;
   }
@@ -908,6 +901,7 @@ async function confirmBox(text, okLabel) {
 async function onClick(event) {
   const button = event.target.closest("[data-action]");
   if (!button) return;
+  const version = pageVersion;
   const action = button.dataset.action;
   try {
     if (action === "theme") {
@@ -951,10 +945,7 @@ async function onClick(event) {
     if (action === "logout") {
       await api("/api/logout", { method: "POST", body: {} });
       state.me = null;
-      setPoll();
-      state.data = null;
-      state.error = "";
-      render();
+      await loadRoute();
       return;
     }
     if (action === "fill-hours") {
@@ -968,29 +959,29 @@ async function onClick(event) {
     }
     if (action === "delete-media") {
       const ok = await confirmBox(`删除「${button.dataset.name}」？已在排期里的素材删不掉。`, "删除");
-      if (!ok) return;
+      if (!ok || version !== pageVersion) return;
       await api(`/api/media/${button.dataset.id}`, { method: "DELETE" });
-      await loadRoute();
-      flash("已删除");
+      if (version === pageVersion && await loadRoute()) flash("已删除");
       return;
     }
     if (action === "delete-item") {
       await api(`/api/items/${button.dataset.id}`, { method: "DELETE" });
-      await loadRoute();
+      if (version === pageVersion) await loadRoute();
       return;
     }
-    if (action === "delete-playlist") {
-      const ok = await confirmBox("删除这条排期？里面的播出条目会一起去掉，素材还在。", "删除排期");
-      if (!ok) return;
-      await api(`/api/playlists/${state.param}`, { method: "DELETE" });
-      location.hash = "#/playlists";
-      return;
-    }
-    if (action === "delete-screen") {
-      const ok = await confirmBox("删除这块屏幕？电视如果还在用这个编号，会收不到排期。", "删除屏幕");
-      if (!ok) return;
-      await api(`/api/screens/${state.param}`, { method: "DELETE" });
-      location.hash = "#/screens";
+    if (action === "delete-playlist" || action === "delete-screen") {
+      const playlist = action === "delete-playlist";
+      const target = playlist ? state.data : state.data?.screen;
+      const id = state.param;
+      const page = location.hash;
+      if (!target || target.id !== id || (!playlist && id === "main")) return;
+      const ok = playlist
+        ? await confirmBox(`删除排期「${target.name}」？播出条目会一起移除，素材保留。`, "删除排期")
+        : await confirmBox(`删除屏幕「${target.name}」(${id})？使用这个编号的电视将收不到排期。`, "删除屏幕");
+      if (!ok || version !== pageVersion || location.hash !== page || state.param !== id) return;
+      const list = playlist ? "playlists" : "screens";
+      await api(`/api/${list}/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (version === pageVersion) location.hash = `#/${list}`;
       return;
     }
     if (action === "move") {
@@ -1002,7 +993,7 @@ async function onClick(event) {
       ids[index] = ids[next];
       ids[next] = swap;
       await api(`/api/playlists/${state.param}/reorder`, { method: "POST", body: { ids } });
-      await loadRoute();
+      if (version === pageVersion) await loadRoute();
       return;
     }
     if (action === "power" || action === "probe") {
@@ -1012,6 +1003,7 @@ async function onClick(event) {
         : `/api/screens/${state.param}/power`;
       const body = action === "probe" ? {} : { action: button.dataset.power };
       const result = await api(path, { method: "POST", body });
+      if (version !== pageVersion) return;
       state.data = result.detail || result;
       state.error = "";
       render();
@@ -1024,12 +1016,13 @@ async function onClick(event) {
       flash(line || (action === "probe" ? "探测完成" : "已执行"));
     }
   } catch (error) {
-    showError(error.message);
+    if (version === pageVersion) showError(error.message);
     button.disabled = false;
   }
 }
 
 function watchPower(screenId, action) {
+  const version = pageVersion;
   const diagKey = action === "wakeup" ? "adb_wakeup" : "adb_sleep";
   const started = Date.now();
   window.clearInterval(powerTimer);
@@ -1041,6 +1034,7 @@ function watchPower(screenId, action) {
     }
     try {
       const detail = await api(`/api/screens/${screenId}`);
+      if (version !== pageVersion) return;
       const row = (detail.diagnostics || {})[diagKey];
       if (!row || row.status === "running" || row.status === "pending") return;
       window.clearInterval(powerTimer);
@@ -1051,6 +1045,7 @@ function watchPower(screenId, action) {
       }
       flash(row.detail || "已完成");
     } catch (error) {
+      if (version !== pageVersion) return;
       window.clearInterval(powerTimer);
       showError(error.message);
     }
@@ -1058,6 +1053,7 @@ function watchPower(screenId, action) {
 }
 
 async function uploadList(fileList) {
+  const version = pageVersion;
   const files = [...fileList];
   if (!files.length) return;
   const status = document.querySelector("#upload-status");
@@ -1068,13 +1064,13 @@ async function uploadList(fileList) {
         if (status) status.textContent = `正在上传 ${file.name}（${index + 1}/${files.length}）${percent}%`;
       });
     } catch (error) {
+      if (version !== pageVersion) return;
       if (status) status.textContent = `${file.name}：${error.message}`;
       showError(error.message);
       return;
     }
   }
-  await loadRoute();
-  flash(files.length > 1 ? `已上传 ${files.length} 个文件` : "上传完成");
+  if (version === pageVersion && await loadRoute()) flash(files.length > 1 ? `已上传 ${files.length} 个文件` : "上传完成");
 }
 
 document.addEventListener("DOMContentLoaded", async () => {

@@ -24,9 +24,10 @@ python3.12 -m venv .venv
 python -m pip install -r backend/requirements-dev.txt
 python -m pytest -q
 node --check backend/app/static/app.js
+node --test tests/dashboard.test.cjs
 ```
 
-The last check needs Node.js. For a disposable end-to-end test, follow the [quick start](README.md#try-it-without-a-tv--无电视试跑). The smoke test changes the `main` screen; use an isolated test instance.
+The dashboard checks need Node.js 20 or newer. For a disposable end-to-end test, follow the [quick start](README.md#try-it-without-a-tv--无电视试跑). The smoke test changes the `main` screen; use an isolated test instance.
 
 ### Android TV
 
