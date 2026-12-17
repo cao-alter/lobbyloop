@@ -64,11 +64,11 @@ A successful run ends with `冒烟测试通过`. It exercises login, uploads, sc
 2. For local access, leave `BIND_ADDRESS=127.0.0.1`. For TV access, set it to the server’s IP on a trusted LAN. Set `TZ` to the desired scheduling time zone.
 3. Run `docker compose up --build --wait`. Visit `http://127.0.0.1:8780` for local mode, or use the configured address and port. Sign in with `ADMIN_PASSWORD`. The named volume `lobbyloop-data` holds the database, uploads and any ADB authorizations. `docker compose down` stops the service and preserves this volume.
 
-**Before upgrading**, check both credentials, including for a direct Python launch. Startup requires an admin password of at least 15 characters (excluding leading and trailing whitespace) and a separate, nonempty player token made of printable ASCII characters. Replace example passwords. If you rotate the token, update each player. Custom clients must use the `X-TV-Token` header. Keep credentials out of URLs and access logs.
+**Before upgrading**, check both credentials, including for a direct Python launch. Startup requires an admin password of at least 15 characters (excluding leading and trailing whitespace) and a distinct player token of at least 16 printable ASCII characters after trimming. A single repeated character is rejected. Sign in again after this upgrade or a password change. Replace example passwords. If you rotate the token, update each player. Custom clients must use the `X-TV-Token` header. Keep credentials out of URLs and access logs.
 
 Use HTTPS for remote access. HTTPS requests automatically get a Secure session cookie. If your HTTPS-only reverse proxy connects to the app over HTTP, set `SESSION_COOKIE_SECURE=true`. Leave it unset for local HTTP. Login limits use the existing SQLite database. After a 429 response, wait for the number of seconds in `Retry-After` before signing in again.
 
-**First playlist:** open **素材** (Media) and upload both sample images. In **排期** (Playlists), create a playlist, check **启用** (Enabled) and **默认屏幕** (`main`), then select **保存排期** (Save). Use **加入排期** to add each image. Set each duration to three seconds and click **保存这条** on each item. Leave dates and time windows empty for all-day playback.
+**First playlist:** open **素材库** (Media) and upload both sample images. In **播放排期** (Playlists), create a playlist, check **启用** (Enabled) and **默认屏幕** (`main`), then select **保存排期** (Save). Use **加入排期** to add each image. Set each duration to three seconds and click **保存这条** on each item. Leave dates and time windows empty for all-day playback.
 
 ## Android TV
 
@@ -94,6 +94,10 @@ Blackout hides content but may leave the panel powered. Hardware sleep and wake 
 The [1.2.2 source release](CHANGELOG.md) passed 26 backend tests, eight player policy tests, the Android debug build and a fresh Docker Compose smoke test. [CI results](https://github.com/cao-alter/lobbyloop/actions/runs/49757514208) and the separate [Android TV 14 emulator check](docs/playback.md) cover different parts of the system.
 
 [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/cao-alter/lobbyloop/issues/new/choose) · [Report a security concern privately](SECURITY.md)
+
+## Acknowledgements
+
+Special thanks to [@StanS666](https://github.com/StanS666) for proposing and implementing stronger sign-in protection and player authentication in [#1](https://github.com/cao-alter/lobbyloop/pull/1), and for redesigning the dashboard for desktop and mobile in [#2](https://github.com/cao-alter/lobbyloop/pull/2). His media search, filters and previews make it easier to find the right file before scheduling it.
 
 ## License
 
