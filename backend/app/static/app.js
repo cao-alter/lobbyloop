@@ -164,7 +164,9 @@ function setPoll() {
     state.timer = setInterval(async () => {
       if (state.view !== "dashboard" || !state.me) return;
       try {
-        state.data = await api("/api/dashboard");
+        const dashboard = await api("/api/dashboard");
+        if (state.view !== "dashboard" || !state.me) return;
+        state.data = dashboard;
         state.error = "";
         render();
       } catch (error) {
@@ -198,6 +200,51 @@ function showError(message) {
   node.textContent = message;
 }
 
+// Keep the dashboard self-contained on offline LANs.
+const ICONS = {
+  moon: "M21 14A9.5 9.5 0 0 1 10 3 9 9 0 1 0 21 14Z",
+  sun: "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19",
+  dashboard: "M3 4a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Zm11 0a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1ZM3 15a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Zm11 0a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1Z",
+  media: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm-2 12 5-5 4 4 3-3 6 6M17 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
+  playlists: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2-3v5m10-5v5M3 10h18M8 14h2m4 0h2m-8 3h2",
+  screens: "M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm8 13v4m-5 0h10",
+  logout: "M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m6-13 5 5-5 5M9 12h12",
+  lock: "M7 10V7a5 5 0 0 1 10 0v3m-11 0h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm6 4v3",
+  eye: "M2 12Q12-4 22 12Q12 28 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  hide: "m3 3 18 18M9 5q7-2 13 7l-3 4M6 7l-4 5q6 10 15 6",
+  plus: "M5 12h14M12 5v14",
+  right: "m9 5 7 7-7 7",
+  left: "m15 5-7 7 7 7",
+  arrow: "M4 12h16m-7-7 7 7-7 7",
+  refresh: "M20 10a8 8 0 1 0-.8 6M20 4v6h-6",
+  search: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15 15l6 6",
+  trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+  upload: "M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5",
+  cloud: "M6 17a4.5 4.5 0 0 1-.3-9A6.5 6.5 0 0 1 18 8a4.5 4.5 0 0 1 0 9m-6 4V10m-4 4 4-4 4 4",
+  video: "M3 5h12v14H3zM15 10l6-4v12l-6-4",
+  close: "M6 6l12 12M6 18 18 6",
+  power: "M12 2v9M7 5a9 9 0 1 0 10 0",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+  user: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 6 0 0 1 16 0",
+  play: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 8l6 4-6 4Z",
+  check: "m5 12 5 5 9-10",
+};
+
+function icon(name) {
+  return `<svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[name]}"/></svg>`;
+}
+
+function applyTheme(dark) {
+  document.documentElement.classList.toggle("dark", dark);
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#161514" : "#f8f7f4";
+}
+
+function themeButton() {
+  const dark = document.documentElement.classList.contains("dark");
+  const title = dark ? "切换到浅色模式" : "切换到深色模式";
+  return `<button class="icon-btn" type="button" data-action="theme" title="${title}" aria-label="${title}">${icon(dark ? "sun" : "moon")}</button>`;
+}
+
 function render() {
   const root = document.querySelector("#app");
   if (!state.me) {
@@ -206,62 +253,57 @@ function render() {
   }
   const links = [
     ["dashboard", "#/", "总览"],
-    ["media", "#/media", "素材"],
-    ["playlists", "#/playlists", "排期"],
-    ["screens", "#/screens", "屏幕"],
+    ["media", "#/media", "素材库"],
+    ["playlists", "#/playlists", "播放排期"],
+    ["screens", "#/screens", "屏幕管理"],
   ];
   const nav = links.map(([id, href, label]) => {
-    const current = state.view === id || (id === "playlists" && state.view === "playlist") || (id === "screens" && state.view === "screen");
-    return `<a href="${href}" ${current ? 'aria-current="page"' : ""}>${label}</a>`;
+    const current = state.view === id || state.view + "s" === id;
+    return `<a href="${href}" ${current ? 'aria-current="page"' : ""}>${icon(id)}${label}</a>`;
   }).join("");
-  const warning = state.me.password_warning
-    ? `<p class="banner">${esc(state.me.password_warning)}</p>`
-    : "";
   root.innerHTML = `
     <div class="layout">
       <aside class="sider">
-        <div class="brand">
-          <img class="seal" src="/assets/favicon.svg" alt="" />
-          <div>
-            <p class="brand-en">LobbyLoop</p>
-            <h1>循环展播</h1>
-          </div>
+        <a class="brand" href="#/">
+          <img class="seal" src="/assets/favicon.svg?v=2" alt="" />
+          <div><h1>循环展播</h1><span lang="en">LobbyLoop</span></div>
+        </a>
+        <nav class="nav" aria-label="主导航">${nav}</nav>
+        <div class="account">
+          <span class="avatar">${icon("user")}</span>
+          <div>管理员<small>v${esc(state.me.version)}</small></div>
+          ${themeButton()}
+          <button class="icon-btn" type="button" data-action="logout" title="退出登录" aria-label="退出登录">${icon("logout")}</button>
         </div>
-        <nav class="nav">${nav}</nav>
-        <button class="logout" type="button" data-action="logout">退出登录</button>
       </aside>
-      <main class="main">
-        ${warning}
-        <p id="flash" class="flash">${esc(state.flash)}</p>
-        <p id="form-error" class="error"${state.error ? "" : " hidden"}>${esc(state.error)}</p>
-        ${state.loading && !state.data ? `<p class="quiet">正在读取…</p>` : viewHtml()}
+      <main class="main" aria-busy="${state.loading}">
+        ${state.me.password_warning ? `<p class="banner">${esc(state.me.password_warning)}</p>` : ""}
+        <p id="flash" class="flash" role="status">${esc(state.flash)}</p>
+        <p id="form-error" class="error" role="alert"${state.error ? "" : " hidden"}>${esc(state.error)}</p>
+        ${state.loading && !state.data ? `<p class="quiet" role="status">正在读取…</p>` : viewHtml()}
       </main>
     </div>`;
 }
 
 function loginHtml() {
-  const warning = state.health && state.health.password_warning
-    ? `<p class="banner">${esc(state.health.password_warning)}</p>`
-    : "";
-  const time = state.health
-    ? `${state.health.timezone} · ${clockText(state.health.time)}`
-    : "";
+  const health = state.health;
   return `
-    <div class="login-wrap">
-      <form class="card login-card stack" data-form="login">
-        <img class="seal" src="/assets/favicon.svg" alt="" />
-        <p class="brand-en">LobbyLoop</p>
-        <h2>循环展播</h2>
-        <p class="quiet">管理屏幕、上传素材，设置播放时间。</p>
-        ${warning}
-        ${state.error ? `<p class="error">${esc(state.error)}</p>` : ""}
-        <label class="field">管理密码
-          <input name="password" type="password" autocomplete="current-password" required />
-        </label>
-        <button class="btn clay" type="submit">进入</button>
-        <p class="quiet">${esc(time)}</p>
+    <main class="login-wrap">
+      ${themeButton()}
+      <form class="login-card stack" data-form="login">
+        <img class="seal" src="/assets/favicon.svg?v=2" alt="" />
+        <div><h1>循环展播</h1><p class="wordmark" lang="en">LobbyLoop</p></div>
+        ${health?.password_warning ? `<p class="banner">${esc(health.password_warning)}</p>` : ""}
+        ${state.error ? `<p class="error" role="alert">${esc(state.error)}</p>` : ""}
+        <div class="password">
+          ${icon("lock")}
+          <input name="password" type="password" aria-label="管理密码" placeholder="管理密码" autocomplete="current-password" required />
+          <button type="button" class="icon-btn" aria-label="显示密码" data-action="reveal">${icon("eye")}</button>
+        </div>
+        <button class="btn" type="submit">登录后台 ${icon("arrow")}</button>
       </form>
-    </div>`;
+      ${health ? `<p class="server-clock">${esc(health.timezone)} · ${esc(clockText(health.time))}</p>` : ""}
+    </main>`;
 }
 
 function viewHtml() {
@@ -285,71 +327,145 @@ function powerLabel(row) {
 function dashboardHtml() {
   const data = state.data;
   if (!data) return "";
-  const cards = (data.screens || []).map((screen) => {
-    const online = screen.last_seen ? (screen.online ? "在线" : "离线") : "从未连接";
-    const dot = screen.online ? "on" : "off";
-    const playing = screen.current_media_name ? esc(screen.current_media_name) : "电视还没报告在播内容";
+  const screens = data.screens || [];
+  const online = screens.filter((row) => row.online).length;
+  const counts = [
+    ["screens", "在线屏幕", online, `<small> / ${screens.length}</small>`],
+    ["media", "素材总数", data.media_count, ""],
+    ["playlists", "播放排期", data.playlist_count, ""],
+  ];
+  const stats = counts.map(([key, label, number, suffix]) => `
+    <a href="#/${key}" class="stat">
+      <span class="symbol">${icon(key)}</span>
+      <div><span>${label}</span><strong>${esc(number)}${suffix}</strong></div>
+      ${icon("right")}
+    </a>`).join("");
+  const cards = screens.map((screen) => {
+    const status = screen.online ? "在线" : screen.last_seen ? "离线" : "未连接";
+    const label = screen.online ? MODE[screen.playback_mode] : "上次播放";
+    const content = screen.current_media_name
+      ? `${esc(label || "播放内容")} · ${esc(screen.current_media_name)}`
+      : esc(MODE[screen.playback_mode] || "等待播放器连接");
+    const next = screen.next_event;
     return `
-      <a class="card screen-card" href="#/screens/${esc(screen.id)}">
-        <p class="kicker">${esc(screen.id)}</p>
-        <h3>${esc(screen.name)}</h3>
-        <p><span class="dot ${dot}"></span> ${online} · ${esc(ago(screen.last_seen))}</p>
-        <p>${esc(MODE[screen.playback_mode] || "没有心跳")} · ${playing}</p>
-        <p>${esc(powerLabel(screen))}</p>
-        <p class="quiet">${screen.next_event ? esc((screen.next_event.kind === "on" ? "下次开机 " : "下次关机 ") + clockText(screen.next_event.at)) : "还没有开关机时间"}</p>
+      <a class="card display-card" href="#/screens/${esc(screen.id)}">
+        <div class="card-head">
+          <h3>${esc(screen.name)}</h3>
+          <span class="pill ${screen.online ? "ok" : ""}"><i class="dot"></i>${status}</span>
+        </div>
+        <p class="screen-id">${esc(screen.id)}${screen.last_seen ? " · " + esc(ago(screen.last_seen)) : ""}</p>
+        <p class="playing">${icon("play")}<span>${content}</span></p>
+        <p class="power-info">${icon("clock")}<span>${esc(powerLabel(screen))}
+          ${next ? `<small>${next.kind === "on" ? "下次开机" : "下次关机"} ${esc(clockText(next.at))}</small>` : ""}
+        </span>${icon("right")}</p>
       </a>`;
   }).join("");
-  const logs = (data.recent_logs || []).map(logItem).join("") || `<li class="quiet">还没有电源记录。</li>`;
+  const logs = (data.recent_logs || []).map(logItem).join("");
   return `
-    <div class="page-head">
-      <div>
-        <h2>门店屏幕</h2>
-        <p class="quiet">${esc(data.timezone)} · 服务器 ${esc(clockText(data.server_time))} · 素材 ${data.media_count} · 排期 ${data.playlist_count}</p>
+    <header class="hero">
+      <h2>展播总览</h2>
+      <div class="server-time">${esc(clockText(data.server_time))} · ${esc(data.timezone)}
+        <button class="icon-btn" type="button" data-action="refresh" title="刷新总览" aria-label="刷新总览">${icon("refresh")}</button>
       </div>
-    </div>
-    <div class="cards">${cards}</div>
-    <section class="panel" style="margin-top:14px">
+    </header>
+    <div class="stats panel">${stats}</div>
+    <section class="block">
+      <div class="section-title"><h3>屏幕状态</h3><a href="#/screens">管理屏幕${icon("right")}</a></div>
+      <div class="cards">${cards || `<a class="panel" href="#/screens">添加第一块屏幕</a>`}</div>
+    </section>
+    <section class="block">
       <h3>最近的电源记录</h3>
-      <ul class="logs">${logs}</ul>
-      <p class="help">在电视上填写服务器的局域网地址、屏幕编号和访问令牌。</p>
+      <ul class="logs panel">${logs || `<li class="empty">${icon("power")}还没有电源记录</li>`}</ul>
     </section>`;
 }
 
 function logItem(row) {
   return `<li>
-    <span class="${row.success ? "log-ok" : "log-bad"}">${esc(clockText(row.created_at))} · ${esc(row.screen_name || row.screen_id || "")} · ${esc(ACTION[row.action] || row.action)} · ${esc(row.method)}</span>
-    <span>${esc(row.message)}</span>
+    <span class="symbol ${row.success ? "ok" : "fail"}" aria-label="${row.success ? "成功" : "失败"}">${icon(row.success ? "check" : "close")}</span>
+    <div><strong>${esc(row.screen_name || row.screen_id || "")} · ${esc(ACTION[row.action] || row.action)}</strong>
+    <p class="quiet">${esc(row.method)} · ${esc(row.message)}</p></div>
+    <time>${esc(clockText(row.created_at))}</time>
   </li>`;
 }
 
+function thumbnail(item) {
+  return `<span class="thumb">
+    ${icon(item.kind === "video" ? "video" : "media")}
+    ${item.thumb ? `<img alt="" loading="lazy" src="${esc(item.thumb)}" />` : ""}
+    ${item.kind === "video" ? `<span class="duration">${icon("video")}${item.duration_ms ? formatDuration(item.duration_ms) : "视频"}</span>` : ""}
+  </span>`;
+}
+
 function mediaHtml() {
-  const items = (state.data && state.data.media) || [];
+  const items = state.data?.media || [];
   const cards = items.map((item) => `
-    <article class="card media-card">
-      ${item.kind === "image"
-        ? `<img class="thumb" alt="" src="${esc(item.thumb)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumb-fallback',textContent:'图'}))" />`
-        : `<div class="thumb-fallback">视频</div>`}
+    <article class="card media-card" data-kind="${esc(item.kind)}">
+      <button type="button" class="preview-btn" data-action="preview" data-id="${esc(item.id)}" aria-label="预览 ${esc(item.name)}">
+        ${thumbnail(item)}
+      </button>
       <div class="meta">
-        <strong>${esc(item.name)}</strong>
-        <span class="quiet">${item.kind === "video" ? "视频" : "图片"} · ${esc(bytes(item.size_bytes))}${item.duration_ms ? " · " + formatDuration(item.duration_ms) : ""}</span>
-        <button class="btn ghost" type="button" data-action="delete-media" data-id="${esc(item.id)}" data-name="${esc(item.name)}">删除</button>
+        <div><strong title="${esc(item.name)}">${esc(item.name)}</strong>
+          <small>${item.kind === "video" ? "视频" : "图片"} · ${esc(bytes(item.size_bytes))}</small></div>
+        <button class="icon-btn" type="button" aria-label="删除 ${esc(item.name)}" title="删除" data-action="delete-media" data-id="${esc(item.id)}" data-name="${esc(item.name)}">${icon("trash")}</button>
       </div>
     </article>`).join("");
   return `
     <div class="page-head">
-      <div>
-        <h2>素材</h2>
-        <p class="quiet">氛围墙纸、项目介绍、节日活动。图片建议 1920×1080；4K 照片会在电视上缩小后再显示。视频用 H.264，1080p 或 4K 都可以。</p>
+      <div><h2>素材库</h2><p class="quiet">${items.length} 个素材 · ${bytes(items.reduce((size, item) => size + item.size_bytes, 0))}</p></div>
+      <button class="btn" type="button" data-action="upload">${icon("upload")}上传素材</button>
+      <input id="file" type="file" hidden accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mkv" multiple />
+    </div>
+    <button class="drop" id="drop" type="button" data-action="upload">
+      <span class="symbol">${icon("cloud")}</span>
+      <span><strong>拖放图片或视频到这里，或点击选择</strong>
+        <small>JPG、PNG、WEBP、MP4、WEBM、MKV、MOV</small></span>
+    </button>
+    <p role="status" id="upload-status" class="quiet"></p>
+    ${items.length ? `
+      <div class="tools">
+        <div class="segments" role="group" aria-label="素材类型">
+          ${[["all", "全部"], ["image", "图片"], ["video", "视频"]].map(([key, text]) =>
+            `<button type="button" data-action="filter" data-kind="${key}" aria-pressed="${key === "all"}">${text}</button>`).join("")}
+        </div>
+        <label class="search">${icon("search")}<input type="search" id="media-search" aria-label="搜索素材" placeholder="搜索素材" /></label>
       </div>
-    </div>
-    <div class="drop" id="drop">
-      <p>把图片或视频拖到这里，或从手机相册选择。支持 JPG、PNG、WEBP、MP4、WEBM、MKV、MOV。</p>
-      <label class="btn ghost">选择文件
-        <input id="file" class="file-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mkv" multiple />
-      </label>
-      <p id="upload-status" class="quiet"></p>
-    </div>
-    ${items.length ? `<div class="media-grid">${cards}</div>` : `<section class="panel"><h3>还没有素材</h3><p>上传一张图片或一段视频，就可以开始排期。</p></section>`}`;
+      <div class="media-grid">${cards}</div>
+      <p class="empty" id="no-matches" hidden>没有匹配的素材</p>`
+    : `<section class="block"><h3>还没有素材</h3><p class="quiet">上传一张图片或一段视频，就可以开始排期。</p></section>`}
+    <p class="help">图片建议使用 1920 × 1080，视频建议使用 H.264 编码，支持 1080p 和 4K。</p>`;
+}
+
+function filterMedia() {
+  const term = document.querySelector("#media-search").value.trim().toLowerCase();
+  const kind = document.querySelector('.segments [aria-pressed="true"]').dataset.kind;
+  let count = 0;
+  document.querySelectorAll(".media-card").forEach((card) => {
+    const match = card.querySelector("strong").textContent.toLowerCase().includes(term);
+    card.hidden = !match || (kind !== "all" && kind !== card.dataset.kind);
+    if (!card.hidden) count += 1;
+  });
+  document.querySelector("#no-matches").hidden = count > 0;
+}
+
+function previewMedia(id) {
+  const item = state.data.media.find((row) => row.id === id);
+  if (!item) return;
+  const dialog = document.querySelector("#preview");
+  const src = `/api/media/${encodeURIComponent(id)}/file`;
+  dialog.innerHTML = `
+    <form method="dialog" class="card-head">
+      <strong id="preview-title">${esc(item.name)}</strong>
+      <button class="icon-btn" type="submit" aria-label="关闭预览">${icon("close")}</button>
+    </form>
+    ${item.kind === "video"
+      ? `<video controls playsinline src="${src}"></video>`
+      : `<img src="${src}" alt="${esc(item.name)}" />`}
+    <p class="error" hidden>浏览器无法预览此素材。</p>`;
+  dialog.querySelector("img,video").addEventListener("error", (event) => {
+    event.target.hidden = true;
+    dialog.querySelector(".error").hidden = false;
+  });
+  dialog.showModal();
 }
 
 function formatDuration(ms) {
@@ -359,27 +475,27 @@ function formatDuration(ms) {
 }
 
 function playlistListHtml() {
-  const rows = (state.data && state.data.playlists) || [];
+  const rows = state.data?.playlists || [];
   const cards = rows.map((row) => `
-    <a class="card screen-card" href="#/playlists/${esc(row.id)}">
-      <h3>${esc(row.name)}</h3>
-      <p>${row.enabled ? "启用" : "停用"} · ${row.item_count} 条 · 优先级 ${row.priority}${row.exclusive ? " · 独占" : ""}</p>
-      <p class="quiet">${row.screen_ids.length ? "屏幕 " + esc(row.screen_ids.join("、")) : "还没有指定屏幕"}</p>
+    <a class="list-row" href="#/playlists/${esc(row.id)}">
+      <span class="symbol">${icon("playlists")}</span>
+      <div class="grow"><strong>${esc(row.name)}</strong>
+        <small>${row.item_count} 条 · 优先级 ${row.priority}${row.exclusive ? " · 独占" : ""} · ${row.screen_ids.length ? esc(row.screen_ids.join("、")) : "未指定屏幕"}</small></div>
+      <span class="pill ${row.enabled ? "ok" : ""}">${row.enabled ? "已启用" : "已停用"}</span>
+      ${icon("right")}
     </a>`).join("");
   return `
-    <div class="page-head">
-      <div>
-        <h2>排期</h2>
-        <p class="quiet">日常氛围和节日活动分开建。节日排期勾选独占后，只在它真的有内容可播时盖过日常。</p>
-      </div>
-    </div>
-    <form class="panel stack" data-form="create-playlist" style="margin-bottom:14px">
+    <div class="page-head"><div><h2>播放排期</h2>
+      <p class="quiet">独占排期有内容可播时，会临时替代日常排期。</p></div></div>
+    <form class="panel create" data-form="create-playlist">
       <label class="field">新排期名称
-        <input name="name" required placeholder="例如：日常氛围、春节活动" />
+        <input name="name" required placeholder="例如日常氛围、春节活动" />
       </label>
-      <button class="btn" type="submit">建立排期</button>
+      <button class="btn" type="submit">${icon("plus")}建立排期</button>
     </form>
-    ${rows.length ? `<div class="cards">${cards}</div>` : `<section class="panel"><h3>还没有排期</h3><p>先建一个「日常氛围」，把默认屏幕勾上。</p></section>`}`;
+    <section class="block"><h3>全部排期</h3>
+      <div class="panel list">${cards || `<p class="empty">新建排期后，就能选择屏幕并添加素材。</p>`}</div>
+    </section>`;
 }
 
 function weekdayChecks(selected) {
@@ -398,12 +514,10 @@ function playlistHtml() {
   const mediaOptions = (state.media || []).map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("");
   const items = (row.items || []).map((item, index) => `
     <form class="card item" data-form="item" data-id="${esc(item.id)}">
-      ${item.kind === "video"
-        ? `<div class="thumb-fallback">视频</div>`
-        : `<img class="thumb" alt="" src="${esc(item.thumb)}" />`}
+      ${thumbnail(item)}
       <div class="stack">
         <strong>${esc(item.name)}</strong>
-        <label class="field">停留秒数（图片默认 10 秒；视频留空则播完）
+        <label class="field">停留秒数（图片默认 10 秒，视频留空播完）
           <input name="duration_sec" type="number" min="1" max="3600" value="${item.duration_sec ?? ""}" />
         </label>
         <div class="btn-row">
@@ -424,14 +538,15 @@ function playlistHtml() {
       </div>
     </form>`).join("");
   return `
+    <a class="back" href="#/playlists">${icon("left")}播放排期</a>
     <div class="page-head">
       <div>
         <h2>${esc(row.name)}</h2>
-        <p class="quiet">改完要点保存。日期留空表示不限。时段留空表示全天。结束时刻不包含在内，22:00 结束会在 22:00 换下一条。</p>
+        <p class="quiet">日期留空表示不限，时段留空表示全天。到结束时刻即切换下一条。</p>
       </div>
       <button class="btn danger" type="button" data-action="delete-playlist">删除排期</button>
     </div>
-    <form id="playlist-form" class="panel stack" data-form="playlist" style="margin-bottom:14px">
+    <form id="playlist-form" class="panel stack settings" data-form="playlist">
       <label class="field">名称 <input name="name" value="${esc(row.name)}" required /></label>
       <div class="checks">
         <label class="chip"><input type="checkbox" name="enabled" ${row.enabled ? "checked" : ""}/> 启用</label>
@@ -450,8 +565,9 @@ function playlistHtml() {
       </div>
       <button class="btn" type="submit">保存排期</button>
     </form>
+    <h3 class="block">播放内容</h3>
     ${items || `<section class="panel"><h3>这条排期还是空的</h3><p>从下面选一条素材加进来。</p></section>`}
-    <form class="panel stack" data-form="add-item" style="margin-top:14px">
+    <form class="panel stack" data-form="add-item">
       <h3>加入素材</h3>
       ${mediaOptions
         ? `<label class="field">素材 <select name="media_id">${mediaOptions}</select></label><button class="btn" type="submit">加入排期</button>`
@@ -460,28 +576,25 @@ function playlistHtml() {
 }
 
 function screenListHtml() {
-  const rows = (state.data && state.data.screens) || [];
+  const rows = state.data?.screens || [];
   const cards = rows.map((screen) => `
-    <a class="card screen-card" href="#/screens/${esc(screen.id)}">
-      <p class="kicker">${esc(screen.id)}</p>
-      <h3>${esc(screen.name)}</h3>
-      <p class="quiet">${screen.tv_ip ? esc(screen.tv_ip) : "还没填电视 IP"}</p>
+    <a class="list-row" href="#/screens/${esc(screen.id)}">
+      <span class="symbol">${icon("screens")}</span>
+      <div class="grow"><strong>${esc(screen.name)}</strong>
+        <small>${esc(screen.id)} · ${esc(screen.tv_ip || "未设置电视 IP")}</small></div>
+      ${icon("right")}
     </a>`).join("");
   return `
-    <div class="page-head">
-      <div>
-        <h2>屏幕</h2>
-        <p class="quiet">每加一台电视，新建一个编号，在播放器里填相同的编号。</p>
-      </div>
-    </div>
-    <form class="panel stack" data-form="create-screen" style="margin-bottom:14px">
-      <label class="field">编号（小写，电视里要填同一个）
-        <input name="id" required placeholder="lobby" pattern="[a-z][a-z0-9-]{0,31}" />
+    <div class="page-head"><div><h2>屏幕管理</h2>
+      <p class="quiet">每台电视使用一个独立编号。请在播放器中填写相同的编号。</p></div></div>
+    <form class="panel create" data-form="create-screen">
+      <label class="field">屏幕编号
+        <input name="id" required placeholder="例如 lobby" pattern="[a-z][a-z0-9-]{0,31}" title="以小写字母开头，限小写字母、数字和短横线，最多 32 个字符" />
       </label>
-      <label class="field">名称 <input name="name" required placeholder="例如：走廊屏" /></label>
-      <button class="btn" type="submit">添加屏幕</button>
+      <label class="field">屏幕名称 <input name="name" required placeholder="例如走廊屏" /></label>
+      <button class="btn" type="submit">${icon("plus")}添加屏幕</button>
     </form>
-    <div class="cards">${cards}</div>`;
+    <section class="block"><h3>全部屏幕</h3><div class="panel list">${cards || `<p class="empty">还没有屏幕</p>`}</div></section>`;
 }
 
 function lastSuccessText(row) {
@@ -532,6 +645,7 @@ function screenHtml() {
     ? `${beat.online ? "在线" : "离线"} · ${ago(beat.reported_at)} · ${MODE[beat.mode] || beat.mode || "—"} · ${beat.current_media_name || "未报告内容"} · 缓存 ${beat.cache_count ?? "—"} 个 / ${bytes(beat.cache_bytes)} · 剩余 ${bytes(beat.free_bytes)} · ${beat.device_admin ? "已授权设备管理员" : "未授权设备管理员"}`
     : "电视还没有连过来。";
   return `
+    <a class="back" href="#/screens">${icon("left")}屏幕管理</a>
     <div class="page-head">
       <div>
         <h2>${esc(screen.name)}</h2>
@@ -539,15 +653,15 @@ function screenHtml() {
       </div>
       ${screen.id === "main" ? "" : `<button class="btn danger" type="button" data-action="delete-screen">删除屏幕</button>`}
     </div>
-    <section class="panel" style="margin-bottom:14px">
-      <h3>播放器怎么填</h3>
+    <section class="panel">
+      <h3>播放器设置</h3>
       <p>${esc(originAdvice())}</p>
       <p>屏幕编号填 <code>${esc(screen.id)}</code>。按遥控器菜单键，或连续按五次方向上键（每次间隔不超过 2 秒），打开电视上的设置。</p>
       ${state.me.tv_token_required ? `<p>服务器开了播放器令牌。电视设置里的「访问令牌」要和服务器上的 TV_API_TOKEN 一致。</p>` : ""}
       <p>${esc(nowPlaying)}</p>
       <p class="quiet">心跳：${esc(beatText)}</p>
     </section>
-    <form id="screen-form" class="panel stack" data-form="screen" style="margin-bottom:14px">
+    <form id="screen-form" class="panel stack settings" data-form="screen">
       <h3>电视和开关方式</h3>
       <label class="field">名称 <input name="name" value="${esc(screen.name)}" required /></label>
       <div class="btn-row">
@@ -565,15 +679,15 @@ function screenHtml() {
       <label class="field">备注 <textarea name="notes">${esc(screen.notes)}</textarea></label>
       <button class="btn" type="submit">保存屏幕</button>
     </form>
-    <form class="panel" data-form="schedule" style="margin-bottom:14px">
+    <form class="panel" data-form="schedule">
       <h3>每周开关机</h3>
       <p class="help">排期时区：${esc(data.timezone)}。没启用的那天全天播放。关机时先黑屏，再尝试 ADB 休眠。开机时先发网络唤醒包，再尝试 ADB 唤醒，然后用小米 6095 接口把「循环展播」拉到前台。不要把本应用设成系统桌面，也不要停用 com.mitv.tvhome。临时黑屏会在下一个开关机点取消。</p>
-      <button class="btn ghost" type="button" data-action="fill-hours" style="margin:8px 0">填入示例：每天 09:00 开、18:00 关</button>
+      <button class="btn ghost" type="button" data-action="fill-hours">填入示例：每天 09:00 开、18:00 关</button>
       ${days}
-      <button class="btn" type="submit" style="margin-top:12px">保存开关机时间</button>
+      <button class="btn" type="submit">保存开关机时间</button>
     </form>
-    <section class="panel" style="margin-bottom:14px">
-      <h3>现在试一次</h3>
+    <section class="panel">
+      <h3>电源控制</h3>
       <p class="help">${esc(lastSuccessText(data.last_success))}</p>
       <p class="help">休眠和唤醒会真的发到电视。黑屏只作用于播放器，面板多半还亮着。网络唤醒只能确认包已发出。唤醒之后会再试一次小米接口，把播放器打开。</p>
       <div class="btn-row">
@@ -586,8 +700,8 @@ function screenHtml() {
         <button class="btn ghost" type="button" data-action="probe">重新探测</button>
       </div>
     </section>
-    <section style="margin-bottom:14px">
-      <h3>哪些方法可用</h3>
+    <section>
+      <h3>连接诊断</h3>
       <div class="diag">${diags}</div>
       <details>
         <summary>这些结果说明什么</summary>
@@ -612,7 +726,11 @@ function screenHtml() {
 async function loadRoute() {
   const route = parseHash();
   const changed = state.view !== route.name || state.param !== (route.param || "");
-  if (changed) state.data = null;
+  if (changed) {
+    state.data = null;
+    document.querySelector("#preview").close();
+    window.scrollTo(0, 0);
+  }
   state.view = route.name;
   state.param = route.param || "";
   if (!state.me) {
@@ -780,6 +898,7 @@ async function confirmBox(text, okLabel) {
   const dialog = document.querySelector("#confirm");
   document.querySelector("#confirm-text").textContent = text;
   document.querySelector("#confirm-ok").textContent = okLabel || "删除";
+  dialog.returnValue = "";
   dialog.showModal();
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
@@ -791,9 +910,48 @@ async function onClick(event) {
   if (!button) return;
   const action = button.dataset.action;
   try {
+    if (action === "theme") {
+      const dark = !document.documentElement.classList.contains("dark");
+      applyTheme(dark);
+      try { localStorage.setItem("lobbyloop-theme", dark ? "dark" : "light"); } catch {}
+      button.outerHTML = themeButton();
+      document.querySelector('[data-action="theme"]').focus({ preventScroll: true });
+      return;
+    }
+    if (action === "reveal") {
+      const input = button.closest("form").elements.password;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
+      button.innerHTML = icon(show ? "hide" : "eye");
+      input.focus();
+      return;
+    }
+    if (action === "refresh") {
+      button.disabled = true;
+      await loadRoute();
+      document.querySelector('[data-action="refresh"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === "upload") {
+      document.querySelector("#file").click();
+      return;
+    }
+    if (action === "filter") {
+      button.parentElement.querySelectorAll("button").forEach((item) => {
+        item.setAttribute("aria-pressed", String(item === button));
+      });
+      filterMedia();
+      return;
+    }
+    if (action === "preview") {
+      previewMedia(button.dataset.id);
+      return;
+    }
     if (action === "logout") {
       await api("/api/logout", { method: "POST", body: {} });
       state.me = null;
+      setPoll();
       state.data = null;
       state.error = "";
       render();
@@ -920,18 +1078,36 @@ async function uploadList(fileList) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  try { applyTheme(localStorage.getItem("lobbyloop-theme") === "dark"); } catch {}
   document.body.addEventListener("submit", onSubmit);
+  const preview = document.querySelector("#preview");
+  preview.addEventListener("close", () => preview.replaceChildren());
+  document.addEventListener("error", (event) => {
+    if (event.target.matches?.(".thumb img")) event.target.remove();
+  }, true);
+  document.body.addEventListener("input", (event) => {
+    if (event.target.id === "media-search") filterMedia();
+  });
   document.body.addEventListener("click", onClick);
   document.body.addEventListener("change", (event) => {
     if (event.target && event.target.id === "file") uploadList(event.target.files);
   });
   document.body.addEventListener("dragover", (event) => {
-    if (event.target.closest && event.target.closest("#drop")) event.preventDefault();
+    const zone = event.target.closest?.("#drop");
+    if (zone) {
+      event.preventDefault();
+      zone.classList.add("over");
+    }
+  });
+  document.body.addEventListener("dragleave", (event) => {
+    const zone = event.target.closest?.("#drop");
+    if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove("over");
   });
   document.body.addEventListener("drop", (event) => {
     const zone = event.target.closest && event.target.closest("#drop");
     if (!zone) return;
     event.preventDefault();
+    zone.classList.remove("over");
     uploadList(event.dataTransfer.files);
   });
   window.addEventListener("hashchange", () => { loadRoute(); });

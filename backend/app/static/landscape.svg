@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#f9f7f2"/><stop offset=".57" stop-color="#ffebd6"/>
+      <stop offset=".78" stop-color="#fff8f0"/><stop offset="1" stop-color="#eddac4"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#ffc98e"/><stop offset="1" stop-color="#ffe9d4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#f55a23"/><stop offset="1" stop-color="#ffac57"/>
+    </linearGradient>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#715f51"/><stop offset=".94" stop-color="#fff5e8"/>
+    </linearGradient>
+    <linearGradient id="stone" x2=".1" y2=".95">
+      <stop stop-color="#373637"/><stop offset=".94" stop-color="#ebe1d5"/>
+    </linearGradient>
+    <linearGradient id="ink" x1=".75" y1=".2" x2=".55" y2="1">
+      <stop stop-color="#272626"/><stop offset="1" stop-color="#9a8e81"/>
+    </linearGradient>
+    <filter id="edge" x="-8%" y="-8%" width="116%" height="116%">
+      <feTurbulence type="fractalNoise" baseFrequency=".016 .04" numOctaves="4" seed="8" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="26" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <path id="bird" d="M0 2Q12 2 15 10Q19 1 34 0Q21 3 16 15Q11 5 0 2Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v900H0z"/>
+  <ellipse cx="1190" cy="336" rx="480" ry="386" fill="url(#halo)"/>
+  <circle cx="1190" cy="322" r="75" fill="url(#sun)"/>
+  <g fill="#453528" opacity=".84">
+    <use xlink:href="#bird" transform="translate(934 277) rotate(-15)"/>
+    <use xlink:href="#bird" transform="translate(981 249) scale(.74) rotate(-8)"/>
+    <use xlink:href="#bird" transform="translate(1008 283) scale(.53) rotate(15)"/>
+    <use xlink:href="#bird" transform="translate(881 296) scale(.5) rotate(-9)"/>
+  </g>
+  <g filter="url(#edge)">
+    <path fill="#e9c09b" opacity=".45" d="M-15 260L75 323 164 302 295 380 351 358 451 412 535 390 612 437 680 417 726 439 854 365 892 373 948 356 997 398 1038 396 1069 414 1155 367 1236 407 1296 365 1369 351 1495 240 1623 201V603H-15Z"/>
+    <path fill="url(#mist)" opacity=".44" d="M-16 195L41 245 86 239 139 301 215 328 260 365 374 391 481 456 601 424 677 467 759 451 865 503 905 469 965 459 1020 417 1065 401 1129 449 1190 472 1251 431 1293 444 1395 355 1440 340 1516 259 1620 242V628H-16Z"/>
+    <path fill="url(#mist)" opacity=".66" d="M1620 254L1570 289 1509 264 1480 320 1420 338 1357 397 1305 419 1210 503 1161 510 1120 536 987 492 895 494 842 523 727 492 696 508 599 477 544 481 439 396 410 401 349 370 294 330 271 331 184 246 157 252 107 192 87 193 40 137-15 157V670H1620Z"/>
+    <path fill="url(#stone)" opacity=".75" d="M1620 180L1568 244 1544 239 1469 371 1423 409 1395 413 1280 534 1247 535 1144 578 1076 556 993 588 895 617 787 604 754 640 672 622 540 580 511 541 347 518 170 362 103 360 44 279-15 297V694H1620Z"/>
+    <path fill="url(#stone)" d="M-15 377L54 407 104 484 199 509 237 548 276 544 380 606 548 658 785 711-15 705ZM1620 309L1555 408 1501 437 1436 530 1400 528 1340 580 1272 612 1172 626 1090 652 873 696 1620 688Z"/>
+  </g>
+  <path fill="#fff8ef" d="M0 690Q700 682 1600 695V772H0Z" opacity=".72"/>
+  <g fill="none" stroke="#dfaa75" stroke-width="2" opacity=".5">
+    <path d="M1060 702h232m-201 10h88m13 0h72m-133 13h111m-158 19h193m-144 26h91m-70 25h85m-643-91h190m-437 20h615m-110 22h172m-503 37h422m427-68h240"/>
+  </g>
+  <g fill="#433a32" transform="translate(989 728)">
+    <path d="M-33 0Q-8 5 31 0L23 5H-24ZM-1-2H-22Q-8-23-1-49ZM2-2V-36L16-2Z"/>
+    <path d="M-24 10H20L-15 13Z" opacity=".35"/>
+  </g>
+  <g filter="url(#edge)">
+    <path fill="url(#ink)" d="M-15 476L62 522 104 573 133 567 198 655 260 670 327 728 429 755 586 823 943 917H-15ZM1620 446L1587 472 1533 557 1498 577 1453 662 1357 711 1317 745 1247 769 1130 831 874 919H1620Z"/>
+    <path fill="#312f2e" opacity=".8" d="M-14 593L37 628 133 762 166 758 216 795 327 844 377 910H-14ZM1620 646L1554 703 1512 792 1449 814 1396 856 1237 918H1620Z"/>
+  </g>
+</svg>
