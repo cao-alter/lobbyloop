@@ -15,6 +15,7 @@ jobs:
       - run: python -m pip install -r backend/requirements-dev.txt
       - run: python -m pytest -q
       - run: node --check backend/app/static/app.js
+      - run: node --test tests/dashboard.test.cjs
       - name: Exercise a fresh Compose deployment
         run: |
           export ADMIN_PASSWORD="$(openssl rand -hex 24)"

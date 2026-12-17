@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -262,8 +263,7 @@ async def scheduler_loop(stop: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    if not settings.admin_password:
-        raise RuntimeError("ADMIN_PASSWORD is required")
+    settings.validate_credentials()
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     repo.init_db()
@@ -277,8 +277,6 @@ async def lifespan(app: FastAPI):
             "power scheduler started, aligned to each minute, poll at most every %ss",
             settings.scheduler_interval_sec,
         )
-    if settings.password_warning():
-        log.warning("admin password is weak or still the example value")
     try:
         yield
     finally:
@@ -312,7 +310,6 @@ def create_app() -> FastAPI:
             "version": VERSION,
             "timezone": settings.timezone_name,
             "time": now.isoformat(timespec="seconds"),
-            "password_warning": settings.password_warning(),
         }
 
     @app.post("/api/login")
@@ -320,8 +317,8 @@ def create_app() -> FastAPI:
         if request.headers.get("x-requested-with") != ADMIN_HEADER:
             raise _json_error(403, "缺少管理请求头")
         data = await _json(request)
-        token = auth.login(str(data.get("password") or ""), auth.client_ip(request))
-        auth.set_session_cookie(response, token)
+        token = await run_in_threadpool(auth.login, str(data.get("password") or ""), auth.client_ip(request))
+        auth.set_session_cookie(request, response, token)
         settings = get_settings()
         return {"ok": True, "version": VERSION, "password_warning": settings.password_warning()}
 
@@ -329,7 +326,7 @@ def create_app() -> FastAPI:
     def logout_route(request: Request, response: Response):
         _guard(request)
         auth.logout(request)
-        auth.clear_session_cookie(response)
+        auth.clear_session_cookie(request, response)
         return {"ok": True}
 
     @app.get("/api/me")

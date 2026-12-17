@@ -531,16 +531,18 @@ def reorder_items(playlist_id: str, ordered_ids: list[str]) -> None:
             )
 
 
-def create_session(days: int) -> str:
-    token = secrets.token_urlsafe(32)
+def create_session(session_key: str, days: int) -> None:
     created = datetime.now(timezone.utc)
     expires = created + timedelta(days=days)
     with connect() as conn:
         conn.execute(
-            "INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)",
-            (token, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
+            "DELETE FROM sessions WHERE expires_at <= ? OR token NOT LIKE 'v2:%'",
+            (created.isoformat(timespec="seconds"),),
         )
-    return token
+        conn.execute(
+            "INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)",
+            (session_key, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
+        )
 
 
 def session_valid(token: str) -> bool:

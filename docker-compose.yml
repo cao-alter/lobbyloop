@@ -6,6 +6,7 @@ services:
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       TV_API_TOKEN: ${TV_API_TOKEN:?Set TV_API_TOKEN in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       TZ: ${TZ:-Asia/Shanghai}
       DATA_DIR: /data
       MEDIA_DIR: /data/media

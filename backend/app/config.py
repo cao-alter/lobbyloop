@@ -47,6 +47,7 @@ class Settings:
     scheduler_interval_sec: int
     power_grace_sec: int
     session_days: int
+    session_cookie_secure: bool
     adb_path: str
     adb_confirm_attempts: int
     adb_confirm_delay: float
@@ -55,11 +56,25 @@ class Settings:
     heartbeat_online_sec: int
 
     def password_warning(self) -> str | None:
-        if self.admin_password in WEAK_PASSWORDS:
-            return "正在使用示例密码。通过服务器远程访问时，请立刻改成只有你知道的长密码。"
-        if len(self.admin_password) < 8:
-            return "管理密码太短。建议至少 12 位。"
+        password = self.admin_password.strip()
+        if password.casefold() in WEAK_PASSWORDS:
+            return "请更换示例密码。"
+        if len(password) < 15:
+            return "管理密码至少需要 15 个字符。"
         return None
+
+    def validate_credentials(self) -> None:
+        warning = self.password_warning()
+        if warning:
+            raise ValueError(f"ADMIN_PASSWORD: {warning}")
+        if not self.tv_api_token:
+            raise ValueError("TV_API_TOKEN is required")
+        if not self.tv_api_token.isascii() or not self.tv_api_token.isprintable():
+            raise ValueError("TV_API_TOKEN must use printable ASCII characters for the player header")
+        if len(self.tv_api_token) < 16 or len(set(self.tv_api_token)) == 1:
+            raise ValueError("TV_API_TOKEN needs at least 16 characters and cannot repeat only one character")
+        if self.tv_api_token == self.admin_password.strip():
+            raise ValueError("TV_API_TOKEN and ADMIN_PASSWORD must be different")
 
 
 def get_settings() -> Settings:
@@ -92,6 +107,7 @@ def get_settings() -> Settings:
         scheduler_interval_sec=max(5, _int("SCHEDULER_INTERVAL_SEC", 30)),
         power_grace_sec=max(0, _int("POWER_GRACE_SEC", 120)),
         session_days=max(1, _int("SESSION_DAYS", 14)),
+        session_cookie_secure=_bool("SESSION_COOKIE_SECURE", False),
         adb_path=os.environ.get("ADB_PATH", "adb"),
         adb_confirm_attempts=max(1, _int("ADB_CONFIRM_ATTEMPTS", 3)),
         adb_confirm_delay=max(0.0, delay),

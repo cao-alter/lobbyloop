@@ -144,6 +144,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS login_failures (
+    source BLOB NOT NULL,
+    failed_at REAL NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_items_playlist ON playlist_items(playlist_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_logs_created ON power_logs(id DESC);
 CREATE INDEX IF NOT EXISTS idx_commands_open ON commands(screen_id, consumed_at);

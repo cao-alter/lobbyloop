@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.power_control import scheduler_tick
-from tests.helpers import HEADERS, login
+from tests.helpers import ADMIN_PASSWORD, HEADERS, TV_HEADERS, login
 
 TZ = ZoneInfo("Asia/Shanghai")
 PNG = base64.b64decode(
@@ -33,9 +33,10 @@ def test_health_and_login_gate(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["timezone"] == "Asia/Shanghai"
+    assert "password_warning" not in health.json()
     assert client.get("/api/dashboard").status_code == 401
     assert client.post("/api/login", json={"password": "nope"}, headers=HEADERS).status_code == 401
-    assert client.post("/api/login", json={"password": "test-password"}).status_code == 403
+    assert client.post("/api/login", json={"password": ADMIN_PASSWORD}).status_code == 403
     page = client.get("/")
     assert page.status_code == 200
     assert "循环展播" in page.text
@@ -48,18 +49,25 @@ def test_health_and_login_gate(client):
 
 
 def test_login_accepts_utf8_passwords(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_PASSWORD", "展播-测试用密码")
+    password = "展播-只用于本地回归测试的中文密码"
+    monkeypatch.setenv("ADMIN_PASSWORD", password)
     assert client.post("/api/login", json={"password": "不正确"}, headers=HEADERS).status_code == 401
-    assert client.post("/api/login", json={"password": "展播-测试用密码"}, headers=HEADERS).status_code == 200
+    assert client.post("/api/login", json={"password": password}, headers=HEADERS).status_code == 200
     assert client.get("/api/dashboard").status_code == 200
 
 
-def test_rate_limit(client):
+def test_rate_limit(client, monkeypatch):
+    now = 1000
+    monkeypatch.setattr("app.auth.time", lambda: now)
     for _ in range(12):
         response = client.post("/api/login", json={"password": "wrong"}, headers=HEADERS)
         assert response.status_code == 401
-    blocked = client.post("/api/login", json={"password": "test-password"}, headers=HEADERS)
+    now += 1
+    blocked = client.post("/api/login", json={"password": ADMIN_PASSWORD}, headers=HEADERS)
     assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "599"
+    now += 599
+    login(client)
 
 
 def test_media_playlist_and_tv_sync(client):
@@ -104,13 +112,13 @@ def test_media_playlist_and_tv_sync(client):
         headers=HEADERS,
     )
     assert item.status_code == 200, item.text
-    sync = client.get("/api/tv/sync?screen_id=main").json()
+    sync = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()
     assert sync["revision"]
-    assert client.get("/api/tv/sync?screen_id=main").json()["revision"] == sync["revision"]
+    assert client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["revision"] == sync["revision"]
     active = [row for row in sync["items"] if row["active"]]
     assert len(active) == 1
     assert active[0]["duration_sec"] == 12
-    file_from_tv = client.get(active[0]["url"])
+    file_from_tv = client.get(active[0]["url"], headers=TV_HEADERS)
     assert file_from_tv.content == PNG
 
     off_start, off_end = excluding_window(now)
@@ -119,7 +127,7 @@ def test_media_playlist_and_tv_sync(client):
         json={"duration_sec": 12, "window_start": off_start, "window_end": off_end, "weekdays": [0, 1, 2, 3, 4, 5, 6]},
         headers=HEADERS,
     )
-    quiet = client.get("/api/tv/sync?screen_id=main").json()
+    quiet = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()
     assert quiet["items"] and quiet["items"][0]["active"] is False
 
     today = now.date()
@@ -132,7 +140,7 @@ def test_media_playlist_and_tv_sync(client):
         },
         headers=HEADERS,
     )
-    assert client.get("/api/tv/sync?screen_id=main").json()["items"] == []
+    assert client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["items"] == []
     client.put(
         f"/api/items/{item.json()['id']}",
         json={
@@ -142,7 +150,7 @@ def test_media_playlist_and_tv_sync(client):
         },
         headers=HEADERS,
     )
-    upcoming = client.get("/api/tv/sync?screen_id=main").json()["items"]
+    upcoming = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["items"]
     assert len(upcoming) == 1 and upcoming[0]["active"] is False
 
     used = client.delete(f"/api/media/{media['id']}", headers=HEADERS)
@@ -175,7 +183,7 @@ def test_exclusive_playlist_covers_daily(client):
             json={"media_id": media["id"]},
             headers=HEADERS,
         ).status_code == 200
-    items = client.get("/api/tv/sync?screen_id=main").json()["items"]
+    items = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["items"]
     active = [row for row in items if row["active"]]
     assert active and all(row["exclusive"] for row in active)
     assert any(not row["exclusive"] and not row["active"] for row in items)
@@ -215,29 +223,30 @@ def test_reorder_and_screen_schedule(client):
         )
     saved = client.put("/api/screens/main/schedule", json={"days": days}, headers=HEADERS)
     assert saved.status_code == 200, saved.text
-    sync = client.get("/api/tv/sync?screen_id=main").json()
+    sync = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()
     assert sync["power"]["mode"] == "blackout"
     assert sync["power"]["source"] == "schedule"
 
     blackout = client.post("/api/screens/main/power", json={"action": "resume"}, headers=HEADERS)
     assert blackout.status_code == 200
     # Resume clears an override only. The timetable still says blackout.
-    assert client.get("/api/tv/sync?screen_id=main").json()["power"]["mode"] == "blackout"
+    assert client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["power"]["mode"] == "blackout"
 
     open_days = []
     for index in range(7):
         open_days.append({"weekday": index, "enabled": False, "on_time": None, "off_time": None})
     client.put("/api/screens/main/schedule", json={"days": open_days}, headers=HEADERS)
-    assert client.get("/api/tv/sync?screen_id=main").json()["power"]["mode"] == "play"
+    assert client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["power"]["mode"] == "play"
     forced = client.post("/api/screens/main/power", json={"action": "blackout"}, headers=HEADERS)
     assert forced.status_code == 200
-    payload = client.get("/api/tv/sync?screen_id=main").json()
+    payload = client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()
     assert payload["power"]["mode"] == "blackout"
     assert payload["power"]["source"] == "override"
     assert any(command["type"] == "local_sleep" for command in payload["commands"])
     # Resume earlier in this test also queued a command. Ack every pending id.
     ack = client.post(
         "/api/tv/ack",
+        headers=TV_HEADERS,
         json={
             "screen_id": "main",
             "command_ids": [command["id"] for command in payload["commands"]],
@@ -245,7 +254,7 @@ def test_reorder_and_screen_schedule(client):
         },
     )
     assert ack.status_code == 200
-    assert client.get("/api/tv/sync?screen_id=main").json()["commands"] == []
+    assert client.get("/api/tv/sync?screen_id=main", headers=TV_HEADERS).json()["commands"] == []
     detail = client.get("/api/screens/main", headers=HEADERS).json()
     assert detail["diagnostics"]["blackout"]["status"] == "ok"
     assert detail["diagnostics"]["device_admin"]["status"] == "fail"
@@ -255,6 +264,7 @@ def test_heartbeat_fake_tv_and_power_buttons(client, tmp_path):
     login(client)
     beat = client.post(
         "/api/tv/heartbeat",
+        headers=TV_HEADERS,
         json={
             "screen_id": "main",
             "app_version": "1.0.0",
@@ -367,11 +377,11 @@ def test_heartbeat_fake_tv_and_power_buttons(client, tmp_path):
 
 def test_tv_token_and_unknown_screen(client, monkeypatch):
     login(client)
-    monkeypatch.setenv("TV_API_TOKEN", "secret-token")
+    monkeypatch.setenv("TV_API_TOKEN", "alternate-test-token")
     assert client.get("/api/tv/sync?screen_id=main").status_code == 401
-    allowed = client.get("/api/tv/sync?screen_id=main", headers={"X-TV-Token": "secret-token"})
+    allowed = client.get("/api/tv/sync?screen_id=main", headers={"X-TV-Token": "alternate-test-token"})
     assert allowed.status_code == 200
-    assert client.get("/api/tv/sync?screen_id=missing", headers={"X-TV-Token": "secret-token"}).status_code == 404
+    assert client.get("/api/tv/sync?screen_id=missing", headers={"X-TV-Token": "alternate-test-token"}).status_code == 404
     created = client.post("/api/screens", json={"id": "lobby", "name": "走廊屏"}, headers=HEADERS)
     assert created.status_code == 200
     duplicate = client.post("/api/screens", json={"id": "lobby", "name": "走廊屏"}, headers=HEADERS)

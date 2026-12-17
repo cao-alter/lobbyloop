@@ -8,8 +8,10 @@ from app.main import app
 
 def main() -> None:
     settings = get_settings()
-    if not settings.admin_password:
-        sys.exit("ADMIN_PASSWORD is required")
+    try:
+        settings.validate_credentials()
+    except ValueError as exc:
+        sys.exit(str(exc))
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
 
 
