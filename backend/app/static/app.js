@@ -515,8 +515,9 @@ function playlistHtml() {
           <label class="field">每天结束 <input name="window_end" type="time" value="${esc(item.window_end || "")}" /></label>
         </div>
         <div class="checks">${weekdayChecks(item.weekdays)}</div>
-        <div class="btn-row">
+        <div class="btn-row item-actions">
           <button class="btn" type="submit">保存这条</button>
+          <button class="btn ghost" type="button" data-action="top" data-id="${esc(item.id)}" ${index === 0 ? "disabled" : ""}>置顶</button>
           <button class="btn ghost" type="button" data-action="move" data-id="${esc(item.id)}" data-dir="-1" ${index === 0 ? "disabled" : ""}>上移</button>
           <button class="btn ghost" type="button" data-action="move" data-id="${esc(item.id)}" data-dir="1" ${index === row.items.length - 1 ? "disabled" : ""}>下移</button>
           <button class="btn ghost" type="button" data-action="delete-item" data-id="${esc(item.id)}">移除</button>
@@ -982,6 +983,19 @@ async function onClick(event) {
       const list = playlist ? "playlists" : "screens";
       await api(`/api/${list}/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (version === pageVersion) location.hash = `#/${list}`;
+      return;
+    }
+    if (action === "top") {
+      const ids = state.data.items.map((item) => item.id);
+      const index = ids.indexOf(button.dataset.id);
+      // Already first, or no longer in this schedule: nothing to write.
+      if (index <= 0) return;
+      // One click is one write: lock the button until the request settles.
+      button.disabled = true;
+      const [moved] = ids.splice(index, 1);
+      ids.unshift(moved);
+      await api(`/api/playlists/${state.param}/reorder`, { method: "POST", body: { ids } });
+      if (version === pageVersion) await loadRoute();
       return;
     }
     if (action === "move") {

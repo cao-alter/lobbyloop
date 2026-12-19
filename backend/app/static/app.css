@@ -408,6 +408,10 @@ summary { color: var(--accent); padding: 10px 0; }
   .meta small { font-size: 11px; }
   .meta .icon { width: 16px; }
   .create, .settings, .item { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+  /* Four order buttons share one row so 移除 never wraps alone. */
+  .item .item-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .item .item-actions > .btn { justify-self: stretch; padding-inline: 8px; }
+  .item .item-actions > .btn:first-child { grid-column: 1 / -1; }
   #playlist-form > .checks { grid-row: auto; }
   .create .btn { justify-self: stretch; }
   .day-row { gap: 6px; grid-template-columns: auto minmax(0,1fr) minmax(0,1fr); }

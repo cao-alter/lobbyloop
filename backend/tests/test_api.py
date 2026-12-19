@@ -189,6 +189,57 @@ def test_exclusive_playlist_covers_daily(client):
     assert any(not row["exclusive"] and not row["active"] for row in items)
 
 
+def test_move_last_item_to_top_with_48_items(client):
+    login(client)
+    media = client.post("/api/media", files={"file": ("a.png", PNG, "image/png")}, headers=HEADERS).json()
+    playlist = client.post("/api/playlists", json={"name": "四十八条"}, headers=HEADERS).json()
+    ids = [
+        client.post(
+            f"/api/playlists/{playlist['id']}/items",
+            json={"media_id": media["id"], "duration_sec": index + 1},
+            headers=HEADERS,
+        ).json()["id"]
+        for index in range(48)
+    ]
+    assert [row["id"] for row in client.get(f"/api/playlists/{playlist['id']}", headers=HEADERS).json()["items"]] == ids
+
+    # What the dashboard sends when the last item is moved to the top: the last id first, the rest untouched.
+    saved = client.post(
+        f"/api/playlists/{playlist['id']}/reorder",
+        json={"ids": [ids[-1], *ids[:-1]]},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200, saved.text
+    expected = [ids[-1], *ids[:-1]]
+    assert [row["id"] for row in saved.json()["items"]] == expected
+
+    # A page reload reads the stored order back, and items 1-47 keep their relative order.
+    refreshed = client.get(f"/api/playlists/{playlist['id']}", headers=HEADERS).json()["items"]
+    assert [row["id"] for row in refreshed] == expected
+    assert [row["duration_sec"] for row in refreshed] == [48, *range(1, 48)]
+
+
+def test_reorder_rejects_a_stale_list(client):
+    login(client)
+    media = client.post("/api/media", files={"file": ("a.png", PNG, "image/png")}, headers=HEADERS).json()
+    playlist = client.post("/api/playlists", json={"name": "旧顺序"}, headers=HEADERS).json()
+    ids = [
+        client.post(f"/api/playlists/{playlist['id']}/items", json={"media_id": media["id"]}, headers=HEADERS).json()["id"]
+        for _ in range(3)
+    ]
+    assert client.post(
+        f"/api/playlists/{playlist['id']}/reorder",
+        json={"ids": ids[:-1]},
+        headers=HEADERS,
+    ).status_code == 400
+    assert client.post(
+        f"/api/playlists/{playlist['id']}/reorder",
+        json={"ids": [ids[0], ids[0], ids[1], ids[2]]},
+        headers=HEADERS,
+    ).status_code == 400
+    assert [row["id"] for row in client.get(f"/api/playlists/{playlist['id']}", headers=HEADERS).json()["items"]] == ids
+
+
 def test_reorder_and_screen_schedule(client):
     login(client)
     media = client.post("/api/media", files={"file": ("a.png", PNG, "image/png")}, headers=HEADERS).json()

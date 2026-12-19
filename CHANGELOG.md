@@ -4,6 +4,7 @@
 
 - [@StanS666](https://github.com/StanS666) proposed and implemented shared login limits, HTTPS session cookie protection and header-based player authentication in [#1](https://github.com/cao-alter/lobbyloop/pull/1). He also contributed the mobile dashboard, dark mode, media search, filters and previews in [#2](https://github.com/cao-alter/lobbyloop/pull/2).
 - Follow-up fixes cancel delete confirmations on navigation, name the selected screen or playlist, and prevent slow responses from overwriting the current page.
+- Every item in the schedule editor gets a **置顶** button next to 上移 / 下移. It moves the item to the front with a single call to the existing reorder endpoint, leaves the other items in their order, and is disabled on the first item.
 - **Upgrade:** check the [credential requirements](README.md#deploy-the-dashboard--部署后台) before restarting. Use different random values for the admin password (15+ characters) and player token (16+ printable ASCII characters). Update players if the token changes. Custom players must send `X-TV-Token`. Sign in again after upgrading or changing the password.
 
 ## [1.2.2](https://github.com/cao-alter/lobbyloop/releases/tag/v1.2.2) · 2026-12-16
