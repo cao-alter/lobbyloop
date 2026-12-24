@@ -48,6 +48,25 @@ const state = {
   timer: null,
 };
 
+// In-memory only. Keep work across reauthentication, never across logout.
+const drafts = new Map();
+let uploads = null;
+
+function hasPendingWork() {
+  return drafts.size > 0 || Boolean(uploads?.entries.some(entry => entry.file));
+}
+
+function canLeave() {
+  if (!hasPendingWork()) return true;
+  const message = drafts.size ? "还有未保存的排期修改" : "还有未完成的上传，离开后将清空队列";
+  return window.confirm(message + "。确定放弃并离开吗？");
+}
+
+function clearWork() {
+  drafts.clear();
+  uploads = null;
+}
+
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;",
@@ -141,8 +160,11 @@ function uploadFile(file, onProgress) {
     xhr.onload = () => {
       let data = {};
       try { data = JSON.parse(xhr.responseText || "{}"); } catch { data = {}; }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data.detail || "上传失败"));
+      if (xhr.status >= 200 && xhr.status < 300 && data?.id) resolve(data);
+      else {
+        const message = typeof data?.detail === "string" ? data.detail : "上传失败";
+        reject(Object.assign(new Error(message), { status: xhr.status }));
+      }
     };
     xhr.onerror = () => reject(new Error("上传失败，请检查网络"));
     const form = new FormData();
@@ -269,6 +291,17 @@ function render() {
         ${state.loading && !state.data ? `<p class="quiet" role="status">正在读取…</p>` : viewHtml()}
       </main>
     </div>`;
+  if (state.view === "playlist" && drafts.size) {
+    for (const form of root.querySelectorAll("form[data-form=item], #playlist-form")) {
+      const draft = drafts.get(form.dataset.id || "settings");
+      if (!draft) continue;
+      for (const field of form.querySelectorAll("input")) {
+        const key = inputKey(field);
+        if (draft.has(key)) field[inputProperty(field)] = draft.get(key);
+      }
+      trackDraft(form);
+    }
+  }
 }
 
 function loginHtml() {
@@ -281,6 +314,8 @@ function loginHtml() {
         <div><h1>循环展播</h1><p class="wordmark" lang="en">LobbyLoop</p></div>
         ${health?.password_warning ? `<p class="banner">${esc(health.password_warning)}</p>` : ""}
         ${state.error ? `<p class="error" role="alert">${esc(state.error)}</p>` : ""}
+        ${uploads?.pause ? '<p class="banner">登录已过期，上传已暂停。请登录后继续。</p>' : ""}
+        ${drafts.size ? '<p class="banner">登录已过期，修改已保留。请登录后重新保存。</p>' : ""}
         <div class="password">
           ${icon("lock")}
           <input name="password" type="password" aria-label="管理密码" placeholder="管理密码" autocomplete="current-password" required />
@@ -406,7 +441,7 @@ function mediaHtml() {
       <span><strong>拖放图片或视频到这里，或点击选择</strong>
         <small>JPG、PNG、WEBP、MP4、WEBM、MKV、MOV</small></span>
     </button>
-    <p role="status" id="upload-status" class="quiet"></p>
+    <div id="upload-status" role="status">${uploadStatus()}</div>
     ${items.length ? `
       <div class="tools">
         <div class="segments" role="group" aria-label="素材类型">
@@ -503,6 +538,7 @@ function playlistHtml() {
       ${thumbnail(item)}
       <div class="stack">
         <strong>${esc(item.name)}</strong>
+        <span class="draft-note" role="status"></span>
         <label class="field">停留秒数（图片默认 10 秒，视频留空播完）
           <input name="duration_sec" type="number" min="1" max="3600" value="${item.duration_sec ?? ""}" />
         </label>
@@ -550,6 +586,7 @@ function playlistHtml() {
         <p class="quiet">播放到这些屏幕</p>
         <div class="checks">${screenChecks}</div>
       </div>
+      <span class="draft-note" role="status"></span>
       <button class="btn" type="submit">保存排期</button>
     </form>
     <h3 class="block">播放内容</h3>
@@ -730,6 +767,7 @@ async function loadRoute(background = false) {
   const changed = state.view !== route.name || state.param !== (route.param || "");
   const confirm = document.querySelector("#confirm");
   if (confirm.open) confirm.close("cancel");
+  if (changed) clearWork();
   if (changed || !state.me) {
     state.data = null;
     state.media = [];
@@ -788,6 +826,43 @@ function itemBody(form) {
   };
 }
 
+function inputProperty(field) {
+  return field.type === "checkbox" ? "checked" : "value";
+}
+
+function inputKey(field) {
+  return field.type === "checkbox" ? field.name + ":" + field.value : field.name;
+}
+
+// Keep raw inputs (including empty dates and unchecked weekdays) by item ID.
+// Reordering must not move edits onto a different row.
+function trackDraft(form, error = "") {
+  const changes = new Map();
+  for (const field of form.querySelectorAll("input")) {
+    const original = field.type === "checkbox" ? field.defaultChecked : field.defaultValue;
+    const value = field[inputProperty(field)];
+    if (value !== original || field.validity?.badInput) changes.set(inputKey(field), value);
+  }
+  const key = form.dataset.id || "settings";
+  if (changes.size) drafts.set(key, changes);
+  else drafts.delete(key);
+  form.querySelector(".draft-note").textContent = error || (changes.size ? "未保存" : "");
+}
+
+async function saveItem(form, version) {
+  const id = form.dataset.id;
+  const saved = await api(`/api/items/${id}`, { method: "PUT", body: itemBody(form) });
+  if (version !== pageVersion) return;
+  Object.assign(state.data.items.find(row => row.id === id), saved);
+  // Advance the baseline, never overwrite edits typed while the PUT was pending.
+  for (const field of form.querySelectorAll("input")) {
+    if (field.name === "wd") field.defaultChecked = saved.weekdays.includes(Number(field.value));
+    else field.defaultValue = String(saved[field.name] ?? "");
+  }
+  trackDraft(form);
+  if (!drafts.has(id)) flash(`已保存「${saved.name}」`);
+}
+
 async function onSubmit(event) {
   const form = event.target.closest("form[data-form]");
   if (!form) return;
@@ -795,11 +870,13 @@ async function onSubmit(event) {
   const version = pageVersion;
   const kind = form.dataset.form;
   const submit = form.querySelector("button[type=submit]");
+  if (submit?.disabled) return;
   if (submit) submit.disabled = true;
   try {
     if (kind === "login") {
       await api("/api/login", { method: "POST", body: { password: new FormData(form).get("password") } });
       state.me = await api("/api/me");
+      if (uploads?.pause) uploads.pause = "已重新登录，请确认后继续";
       state.error = "";
       if (!location.hash || location.hash === "#") location.hash = "#/";
       else await loadRoute();
@@ -817,6 +894,7 @@ async function onSubmit(event) {
       return;
     }
     if (kind === "playlist") {
+      const submitted = drafts.get("settings");
       const data = new FormData(form);
       await api(`/api/playlists/${state.param}`, {
         method: "PUT",
@@ -830,12 +908,13 @@ async function onSubmit(event) {
           screen_ids: [...form.querySelectorAll("input[name=screen]:checked")].map((node) => node.value),
         },
       });
-      if (version === pageVersion && await loadRoute()) flash("排期已保存");
+      if (version !== pageVersion) return;
+      if (drafts.get("settings") === submitted) drafts.delete("settings");
+      if (await loadRoute()) flash("排期已保存");
       return;
     }
     if (kind === "item") {
-      await api(`/api/items/${form.dataset.id}`, { method: "PUT", body: itemBody(form) });
-      if (version === pageVersion && await loadRoute()) flash("这条内容已保存");
+      await saveItem(form, version);
       return;
     }
     if (kind === "add-item") {
@@ -882,7 +961,9 @@ async function onSubmit(event) {
       flash("开关机时间已保存");
     }
   } catch (error) {
-    if (version === pageVersion) showError(error.message);
+    if (version !== pageVersion) return;
+    if (kind === "item") trackDraft(form, "保存失败，输入已保留。请重试：" + error.message);
+    else showError(error.message);
   } finally {
     if (submit) submit.disabled = false;
   }
@@ -932,6 +1013,19 @@ async function onClick(event) {
       document.querySelector("#file").click();
       return;
     }
+    if (action === "resume-uploads" && uploads?.pause) return runUploads();
+    if (action === "retry-upload") return retryUpload(Number(button.dataset.index));
+    if (action === "replace-upload") {
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = document.querySelector("#file").accept;
+      const batch = uploads;
+      picker.onchange = () => {
+        if (batch === uploads && picker.files[0]) retryUpload(Number(button.dataset.index), picker.files[0]);
+      };
+      picker.click();
+      return;
+    }
     if (action === "filter") {
       button.parentElement.querySelectorAll("button").forEach((item) => {
         item.setAttribute("aria-pressed", String(item === button));
@@ -944,7 +1038,9 @@ async function onClick(event) {
       return;
     }
     if (action === "logout") {
+      if (!canLeave()) return;
       await api("/api/logout", { method: "POST", body: {} });
+      clearWork();
       state.me = null;
       await loadRoute();
       return;
@@ -966,8 +1062,13 @@ async function onClick(event) {
       return;
     }
     if (action === "delete-item") {
-      await api(`/api/items/${button.dataset.id}`, { method: "DELETE" });
-      if (version === pageVersion) await loadRoute();
+      const id = button.dataset.id;
+      if (drafts.has(id) && !window.confirm("这条内容有未保存的修改，确定移除吗？")) return;
+      await api(`/api/items/${id}`, { method: "DELETE" });
+      if (version === pageVersion) {
+        drafts.delete(id);
+        await loadRoute();
+      }
       return;
     }
     if (action === "delete-playlist" || action === "delete-screen") {
@@ -982,7 +1083,10 @@ async function onClick(event) {
       if (!ok || version !== pageVersion || location.hash !== page || state.param !== id) return;
       const list = playlist ? "playlists" : "screens";
       await api(`/api/${list}/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (version === pageVersion) location.hash = `#/${list}`;
+      if (version === pageVersion) {
+        if (playlist) drafts.clear();
+        location.hash = `#/${list}`;
+      }
       return;
     }
     if (action === "top") {
@@ -1066,25 +1170,90 @@ function watchPower(screenId, action) {
   }, 1500);
 }
 
-async function uploadList(fileList) {
-  const version = pageVersion;
-  const files = [...fileList];
-  if (!files.length) return;
+function uploadStatus() {
+  if (!uploads) return "";
+  const { entries, progress, pause, running } = uploads;
+  const succeeded = entries.filter(entry => !entry.file).length;
+  const failures = [];
+  entries.forEach(({ file, error }, index) => {
+    if (!error) return;
+    const disabled = running || pause ? "disabled" : "";
+    failures.push(`<div class="btn-row">
+      <span>第 ${index + 1} 项 · ${esc(file.name)}：${esc(error)}</span>
+      <button type="button" class="btn ghost" data-action="retry-upload" data-index="${index}" ${disabled}>重试</button>
+      <button type="button" class="btn ghost" data-action="replace-upload" data-index="${index}" ${disabled}>重新选择</button>
+    </div>`);
+  });
+  const pending = entries.length - succeeded - failures.length;
+  return `<strong>成功 ${succeeded} · 失败 ${failures.length} · 待处理 ${pending}</strong>
+    ${progress ? `<p class="quiet">${esc(progress)}</p>` : ""}
+    ${pause ? `<div class="btn-row"><span>上传已暂停：${esc(pause)}</span>
+      <button type="button" class="btn" data-action="resume-uploads">继续上传</button></div>` : ""}
+    ${failures.join("")}`;
+}
+
+function showUploads() {
   const status = document.querySelector("#upload-status");
-  for (let index = 0; index < files.length; index += 1) {
-    const file = files[index];
+  if (status) status.innerHTML = uploadStatus();
+}
+
+function uploadList(fileList) {
+  const files = [...fileList];
+  if (!files.length || state.view !== "media" || !state.me) return;
+  if (!uploads || uploads.entries.every(entry => !entry.file)) {
+    uploads = { entries: [], pause: "", progress: "", running: false };
+  }
+  uploads.entries.push(...files.map(file => ({ file, error: "" })));
+  showUploads();
+  if (!uploads.pause) return runUploads();
+}
+
+function retryUpload(index, replacement) {
+  const entry = uploads?.entries[index];
+  if (!entry?.error || uploads.running || uploads.pause) return;
+  if (replacement) entry.file = replacement;
+  entry.error = "";
+  return runUploads();
+}
+
+async function runUploads() {
+  const batch = uploads;
+  if (!batch || batch.running || state.view !== "media" || !state.me) return;
+  batch.running = true;
+  batch.pause = "";
+  for (const entry of batch.entries) {
+    if (!entry.file || entry.error) continue;
+    const progress = (percent) => {
+      if (uploads !== batch) return;
+      batch.progress = `正在上传 ${entry.file.name} · ${percent}%`;
+      showUploads();
+    };
+    progress(0);
     try {
-      await uploadFile(file, (percent) => {
-        if (status) status.textContent = `正在上传 ${file.name}（${index + 1}/${files.length}）${percent}%`;
-      });
+      await uploadFile(entry.file, progress);
+      if (uploads !== batch) return;
+      entry.file = null; // Release successful files and never submit them again.
     } catch (error) {
-      if (version !== pageVersion) return;
-      if (status) status.textContent = `${file.name}：${error.message}`;
-      showError(error.message);
-      return;
+      if (uploads !== batch) return;
+      if ([400, 413, 415, 422].includes(error.status)) {
+        entry.error = error.message;
+        continue;
+      }
+      // A network, authentication or server error affects the whole queue.
+      // Keep this file pending and wait for explicit action before resending.
+      if (error.status === 401) {
+        state.me = null;
+        batch.pause = "登录已过期，请重新登录";
+      } else {
+        batch.pause = `${entry.file.name}：${error.message}。请检查网络和服务状态，并核对素材库后继续。`;
+      }
+      break;
     }
   }
-  if (version === pageVersion && await loadRoute()) flash(files.length > 1 ? `已上传 ${files.length} 个文件` : "上传完成");
+  batch.progress = "";
+  batch.running = false;
+  showUploads();
+  await loadRoute(true);
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -1097,10 +1266,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   }, true);
   document.body.addEventListener("input", (event) => {
     if (event.target.id === "media-search") filterMedia();
+    const form = event.target.closest("form[data-form=item], #playlist-form");
+    if (form) trackDraft(form);
   });
   document.body.addEventListener("click", onClick);
   document.body.addEventListener("change", (event) => {
-    if (event.target && event.target.id === "file") uploadList(event.target.files);
+    if (event.target.id === "file") {
+      uploadList(event.target.files);
+      event.target.value = "";
+    }
   });
   document.body.addEventListener("dragover", (event) => {
     const zone = event.target.closest?.("#drop");
@@ -1120,7 +1294,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     zone.classList.remove("over");
     uploadList(event.dataTransfer.files);
   });
-  window.addEventListener("hashchange", () => { loadRoute(); });
+  window.addEventListener("beforeunload", (event) => {
+    if (!hasPendingWork()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
+  window.addEventListener("hashchange", (event) => {
+    if (event.newURL !== location.href) return;
+    if (!canLeave()) {
+      history.replaceState(null, "", event.oldURL);
+      return;
+    }
+    loadRoute();
+  });
   try { state.health = await api("/api/health"); } catch { state.health = null; }
   try { state.me = await api("/api/me"); } catch { state.me = null; }
   if (!location.hash) location.hash = "#/";

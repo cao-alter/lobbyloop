@@ -5,7 +5,7 @@ const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
 const source = readFileSync(require.resolve("../backend/app/static/app.js"), "utf8");
 
-function dashboard({ items = [] } = {}) {
+function dashboard({ items = [], upload, save } = {}) {
   const requests = [];
   const slow = [];
   const writes = [];
@@ -28,12 +28,16 @@ function dashboard({ items = [] } = {}) {
       this.done();
     },
   };
-  const root = {};
+  const root = { querySelectorAll: () => [] };
   const nodes = {
-    "#app": root, "#confirm": confirm, "#confirm-text": {}, "#confirm-ok": {},
+    "#app": root, "#flash": {}, "#confirm": confirm, "#confirm-text": {}, "#confirm-ok": {},
     "#preview": { close() {} }, "#form-error": {},
   };
   const context = vm.createContext({
+    FormData: class {
+      constructor(form) { this.form = form; }
+      get(name) { return this.form.fields.find(field => field.name === name)?.value ?? null; }
+    },
     location: { hash: "#/" },
     window: { scrollTo() {}, clearInterval() {} },
     document: {
@@ -46,6 +50,12 @@ function dashboard({ items = [] } = {}) {
       requests.push([options.method, path]);
       const id = path.split("/").pop();
       let data = {};
+      if (path.startsWith("/api/items/") && options.method === "PUT") {
+        const body = JSON.parse(options.body);
+        if (save) await save(id, body);
+        data = { ...rows.get(id), ...body };
+        rows.set(id, data);
+      }
       if (path === "/api/dashboard") return new Promise((resolve) => slow.push(resolve));
       if (path === "/api/media") data = { media: [{ id: "x", name: "slide.png", kind: "image", size_bytes: 10 }] };
       if (path === "/api/screens") data = { screens: [] };
@@ -65,9 +75,16 @@ function dashboard({ items = [] } = {}) {
   });
   const run = (code) => vm.runInContext(code, context);
   run(source);
+  if (upload) context.uploadFile = upload;
   run("state.me = { version: 'test' }");
   return {
-    confirm, root, nodes,
+    confirm, root, nodes, requests,
+    upload: files => context.uploadList(files),
+    replace: (index, file) => context.retryUpload(index, file),
+    edit: form => context.trackDraft(form),
+    pending: () => context.hasPendingWork(),
+    submit: form => context.onSubmit({ target: { closest: () => form }, preventDefault() {} }),
+    login() { run("state.me = { version: 'test' }"); return run("loadRoute()"); },
     deleted: () => requests.filter(([method]) => method === "DELETE").map(([, path]) => path),
     writes: () => writes.slice(),
     order: () => order.slice(),
@@ -221,4 +238,171 @@ test("up and down still swap one step after a move to the top", async () => {
   await app.press("move", { id: ids48[47], dir: "-1" }).pending;
   assert.deepEqual(app.order(), moved, "moving back restores the previous position");
   assert.equal(app.writes().length, 3, "each press writes once");
+});
+
+function itemForm(item) {
+  const duration = { name: "duration_sec", type: "number", value: String(item.duration_sec), defaultValue: String(item.duration_sec) };
+  const fields = [duration, ...item.weekdays.map(day => ({
+    type: "checkbox", name: "wd", value: String(day), checked: true, defaultChecked: true,
+  }))];
+  const note = {};
+  const button = {};
+  return {
+    dataset: { id: item.id, form: "item" }, duration, fields, note, button,
+    querySelector: selector => selector === ".draft-note" ? note : button,
+    querySelectorAll: selector => selector === "input" ? fields : fields.filter(field => field.checked),
+  };
+}
+
+test("saving one row keeps a second draft through reordering, failed save and retry", async () => {
+  const items = schedule48.slice(0, 2);
+  let fail = true;
+  const app = dashboard({ items, save(id) {
+    if (id === ids48[1] && fail) throw new Error("请检查时段");
+  } });
+  await app.go("#/playlists/show");
+  const [first, second] = items.map(itemForm);
+  first.duration.value = "8";
+  second.duration.value = "9";
+  second.fields[1].checked = false;
+  app.edit(first);
+  app.edit(second);
+  const count = app.requests.length;
+  await app.submit(first);
+  assert.deepEqual(app.requests.slice(count), [["PUT", "/api/items/item-01"]]);
+  assert.equal(first.note.textContent, "");
+  assert.equal(second.note.textContent, "未保存");
+  const rebuilt = itemForm(items[1]);
+  app.root.querySelectorAll = () => [rebuilt];
+  await app.top(ids48[1]).pending;
+  assert.equal(rebuilt.duration.value, "9");
+  assert.equal(rebuilt.fields[1].checked, false);
+  await app.submit(rebuilt);
+  assert.match(rebuilt.note.textContent, /保存失败.*请检查时段/);
+  assert.equal(rebuilt.button.disabled, false);
+  assert.equal(rebuilt.duration.value, "9");
+  assert.equal(app.pending(), true);
+  fail = false;
+  await app.submit(rebuilt);
+  assert.equal(rebuilt.note.textContent, "");
+  assert.equal(app.pending(), false);
+});
+
+test("edits made during a save remain unsaved until they match the new baseline", async () => {
+  let release;
+  const app = dashboard({ items: schedule48, save: () => new Promise(resolve => { release = resolve; }) });
+  await app.go("#/playlists/show");
+  const form = itemForm(schedule48[0]);
+  form.duration.value = "8";
+  app.edit(form);
+  const request = app.submit(form);
+  form.duration.value = "12";
+  app.edit(form);
+  release();
+  await request;
+  assert.equal(form.duration.value, "12");
+  assert.equal(form.note.textContent, "未保存");
+  form.duration.value = "8";
+  app.edit(form);
+  assert.equal(app.pending(), false);
+});
+
+const files = ["one", "two", "<bad>", "four", "five"].map(name => ({ name }));
+
+test("one rejected file does not stop the batch and only its replacement is sent again", async () => {
+  const sent = [];
+  const app = dashboard({ upload: async file => {
+    sent.push(file.name);
+    if (file === files[2]) throw Object.assign(new Error("<invalid>"), { status: 400 });
+  } });
+  await app.go("#/media");
+  await app.upload(files);
+  assert.match(app.root.innerHTML, /成功 4 · 失败 1 · 待处理 0/);
+  assert.match(app.root.innerHTML, /&lt;bad&gt;：&lt;invalid&gt;/);
+  await app.replace(0, { name: "already sent" });
+  await app.click("resume-uploads");
+  await app.replace(2, { name: "fixed" });
+  assert.deepEqual(sent, [...files.map(file => file.name), "fixed"]);
+  assert.match(app.root.innerHTML, /成功 5 · 失败 0 · 待处理 0/);
+  assert.equal(app.pending(), false);
+});
+
+for (const status of [0, 401, 403, 429, 503]) {
+  test("upload pauses on " + status + " until explicitly resumed", async () => {
+    const sent = [];
+    const app = dashboard({ upload: async file => {
+      sent.push(file.name);
+      if (sent.length === 2) throw Object.assign(new Error("请求失败"), { status });
+    } });
+    await app.go("#/media");
+    await app.upload(files);
+    assert.deepEqual(sent, ["one", "two"]);
+    if (status === 401) {
+      assert.match(app.root.innerHTML, /登录已过期/);
+      await app.login();
+    }
+    assert.match(app.root.innerHTML, /上传已暂停/);
+    assert.match(app.root.innerHTML, /成功 1 · 失败 0 · 待处理 4/);
+    await app.click("resume-uploads");
+    assert.deepEqual(sent, ["one", "two", "two", "<bad>", "four", "five"]);
+    assert.equal(app.pending(), false);
+  });
+}
+
+test("late uploads cannot send more files or replace a different page", async () => {
+  let finish;
+  let attempts = 0;
+  const app = dashboard({ upload: () => {
+    attempts++;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  await app.go("#/media");
+  const pending = app.upload(files);
+  await app.go("#/screens/alpha");
+  const html = app.root.innerHTML;
+  finish();
+  await pending;
+  assert.equal(attempts, 1);
+  assert.equal(app.root.innerHTML, html);
+});
+
+test("a second selection joins the active upload and a double retry cannot send twice", async () => {
+  const sent = [];
+  let release;
+  const app = dashboard({ upload: async file => {
+    sent.push(file.name);
+    if (sent.length === 1) {
+      await new Promise(resolve => { release = resolve; });
+      throw Object.assign(new Error("文件过大"), { status: 413 });
+    }
+  } });
+  await app.go("#/media");
+  const pending = app.upload(files.slice(0, 1));
+  await app.upload(files.slice(1, 2));
+  assert.deepEqual(sent, ["one"]);
+  release();
+  await pending;
+  assert.deepEqual(sent, ["one", "two"]);
+  await Promise.all([app.replace(0), app.replace(0)]);
+  assert.deepEqual(sent, ["one", "two", "one"]);
+  assert.equal(app.pending(), false);
+});
+
+test("a late item save cannot clear a newer draft after leaving and returning", async () => {
+  let release;
+  const app = dashboard({ items: schedule48, save: () => new Promise(resolve => { release = resolve; }) });
+  await app.go("#/playlists/show");
+  const old = itemForm(schedule48[0]);
+  old.duration.value = "8";
+  app.edit(old);
+  const request = app.submit(old);
+  await app.go("#/media");
+  await app.go("#/playlists/show");
+  const next = itemForm(schedule48[0]);
+  next.duration.value = "9";
+  app.edit(next);
+  release();
+  await request;
+  assert.equal(app.pending(), true);
+  assert.equal(next.note.textContent, "未保存");
 });
