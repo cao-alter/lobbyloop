@@ -120,6 +120,7 @@ def public_playlist(row: dict, with_items: bool = False) -> dict:
         "updated_at": row["updated_at"],
     }
     if with_items:
+        payload["default_image_duration"] = min(3600, get_settings().default_image_duration)
         payload["items"] = [public_item(item) for item in row.get("items") or []]
     return payload
 
@@ -534,6 +535,18 @@ def create_app() -> FastAPI:
             raise _json_error(400, str(exc)) from exc
         return public_item(item)
 
+    @app.post("/api/playlists/{playlist_id}/items/batch")
+    async def items_batch_create(playlist_id: str, request: Request):
+        _guard(request)
+        data = await _json(request)
+        media_ids = data.get("media_ids")
+        try:
+            playlist = repo.add_items(playlist_id, media_ids)
+        except ValueError as exc:
+            status = 404 if "找不到这个排期" in str(exc) else 400
+            raise _json_error(status, str(exc)) from exc
+        return public_playlist(playlist, with_items=True)
+
     @app.put("/api/items/{item_id}")
     async def item_put(item_id: str, request: Request):
         _guard(request)
@@ -554,6 +567,25 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise _json_error(404, str(exc)) from exc
         return {"ok": True}
+
+    @app.put("/api/playlists/{playlist_id}/image-duration")
+    async def playlist_image_duration(playlist_id: str, request: Request):
+        _guard(request)
+        data = await _json(request)
+        seconds = data.get("duration_sec")
+        ids = data.get("item_ids")
+        if type(seconds) is not int or not 1 <= seconds <= 3600:
+            raise _json_error(400, "图片时长必须是 1 至 3600 的整数")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            raise _json_error(400, "请提供排期中的图片条目")
+        try:
+            repo.set_image_duration(playlist_id, ids, seconds)
+        except ValueError as exc:
+            raise _json_error(409, str(exc)) from exc
+        playlist = repo.get_playlist(playlist_id)
+        if playlist is None:
+            raise _json_error(404, "找不到这个排期")
+        return public_playlist(playlist, with_items=True)
 
     @app.post("/api/playlists/{playlist_id}/reorder")
     async def item_reorder(playlist_id: str, request: Request):

@@ -51,20 +51,29 @@ const state = {
 // In-memory only. Keep work across reauthentication, never across logout.
 const drafts = new Map();
 let uploads = null;
+let editor = newEditor();
+
+function newEditor() {
+  return {
+    selection: new Set(), mediaQuery: "", order: "selected", pickerOpen: null,
+    itemQuery: "", expanded: new Set(), seconds: 8, busy: false,
+  };
+}
 
 function hasPendingWork() {
-  return drafts.size > 0 || Boolean(uploads?.entries.some(entry => entry.file));
+  return drafts.size > 0 || editor.selection.size > 0 || Boolean(uploads?.entries.some(entry => entry.file));
 }
 
 function canLeave() {
   if (!hasPendingWork()) return true;
-  const message = drafts.size ? "还有未保存的排期修改" : "还有未完成的上传，离开后将清空队列";
+  const message = drafts.size || editor.selection.size ? "还有未保存的排期修改或未加入的素材" : "还有未完成的上传，离开后将清空队列";
   return window.confirm(message + "。确定放弃并离开吗？");
 }
 
 function clearWork() {
   drafts.clear();
   uploads = null;
+  editor = newEditor();
 }
 
 function esc(value) {
@@ -526,40 +535,139 @@ function weekdayChecks(selected) {
   `).join("");
 }
 
+function matchesName(item, query) {
+  return item.name.toLowerCase().includes(query.trim().toLowerCase());
+}
+
+const filenameSort = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+function pickerMedia() {
+  if (editor.order === "selected") return state.media;
+  return [...state.media].sort((a, b) => filenameSort.compare(a.name, b.name));
+}
+
+function selectionOrder() {
+  if (editor.order === "selected") return [...editor.selection];
+  return pickerMedia().filter(item => editor.selection.has(item.id)).map(item => item.id);
+}
+
+function pickerRows() {
+  return pickerMedia().map(item => `<label class="pick" ${matchesName(item, editor.mediaQuery) ? "" : "hidden"}>
+    <input name="media" type="checkbox" value="${esc(item.id)}" ${editor.selection.has(item.id) ? "checked" : ""} />
+    ${thumbnail(item)}<span>${esc(item.name)}</span>
+  </label>`).join("");
+}
+
+function pickerHtml() {
+  const media = state.media;
+  const count = editor.selection.size;
+  const open = editor.pickerOpen ?? !state.data.items.length;
+  return `<details id="picker" class="panel" ${open ? "open" : ""}>
+    <summary>${icon("plus")}加入素材 <small id="picked-count">已选 ${count} / ${media.length}</small></summary>
+    ${media.length ? `<form data-form="add-item" class="stack">
+      <div class="btn-row">
+        <label class="search grow">${icon("search")}<input type="search" id="picker-search" aria-label="搜索素材库" placeholder="搜索素材库" value="${esc(editor.mediaQuery)}" /></label>
+        <button type="button" class="btn ghost" data-action="select-results">全选当前结果</button>
+        <button type="button" class="btn ghost" data-action="clear-selection">清空</button>
+      </div>
+      <div class="picker-list" role="group" aria-label="可选素材">
+        ${pickerRows()}
+      </div>
+      <p class="quiet" id="picker-empty" ${media.some(item => matchesName(item, editor.mediaQuery)) ? "hidden" : ""}>没有匹配的素材</p>
+      <div class="btn-row">
+        <label class="field">加入顺序
+          <select id="add-order"><option value="selected">按选择顺序</option>
+            <option value="name" ${editor.order === "name" ? "selected" : ""}>按文件名（1、2、10）</option></select>
+        </label>
+        <button class="btn" type="submit" ${count ? "" : "disabled"}>加入排期（${count}）</button>
+      </div>
+      <p role="alert" class="batch-error"></p>
+    </form>` : `<p>素材库是空的。<a href="#/media">先去上传</a>。</p>`}
+  </details>`;
+}
+
+function updatePicker() {
+  const form = document.querySelector('[data-form="add-item"]');
+  const count = editor.selection.size;
+  document.querySelector("#picked-count").textContent = `已选 ${count} / ${state.media.length}`;
+  const submit = form.querySelector("button[type=submit]");
+  submit.disabled = !count || editor.busy;
+  submit.textContent = `加入排期（${count}）`;
+  let matches = 0;
+  const media = pickerMedia();
+  form.querySelectorAll(".pick").forEach((label, index) => {
+    const item = media[index];
+    label.hidden = !matchesName(item, editor.mediaQuery);
+    label.querySelector("input").checked = editor.selection.has(item.id);
+    if (!label.hidden) matches++;
+  });
+  document.querySelector("#picker-empty").hidden = matches > 0;
+}
+
+function itemTiming(item, defaultSeconds) {
+  if (item.kind === "image") return `图片 · ${item.duration_sec ?? defaultSeconds} 秒`;
+  return item.duration_sec ? `视频 · ${item.duration_sec} 秒` : "视频 · 播完";
+}
+
+function loopEstimate(items, defaultSeconds) {
+  let ms = 0;
+  let unknown = 0;
+  for (const item of items) {
+    if (item.kind === "image") ms += (item.duration_sec ?? defaultSeconds) * 1000;
+    else if (item.duration_ms > 0) ms += Math.min(item.duration_ms, (item.duration_sec ?? Infinity) * 1000);
+    else unknown++;
+  }
+  return `全部播放一轮约 ${formatDuration(ms)}${unknown ? `，未计入 ${unknown} 条时长未知的视频` : ""}`;
+}
+
 function playlistHtml() {
   const row = state.data;
   if (!row) return "";
   const screenChecks = (state.screens || []).map((screen) => `
     <label class="chip"><input type="checkbox" name="screen" value="${esc(screen.id)}" ${row.screen_ids.includes(screen.id) ? "checked" : ""}/> ${esc(screen.name)}</label>
   `).join("") || `<p class="quiet">还没有屏幕。</p>`;
-  const mediaOptions = (state.media || []).map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("");
-  const items = (row.items || []).map((item, index) => `
-    <form class="card item" data-form="item" data-id="${esc(item.id)}">
-      ${thumbnail(item)}
-      <div class="stack">
-        <strong>${esc(item.name)}</strong>
-        <span class="draft-note" role="status"></span>
-        <label class="field">停留秒数（图片默认 10 秒，视频留空播完）
-          <input name="duration_sec" type="number" min="1" max="3600" value="${item.duration_sec ?? ""}" />
-        </label>
-        <div class="btn-row">
-          <label class="field">开始日期 <input name="start_date" type="date" value="${esc(item.start_date || "")}" /></label>
-          <label class="field">结束日期 <input name="end_date" type="date" value="${esc(item.end_date || "")}" /></label>
-        </div>
-        <div class="btn-row">
-          <label class="field">每天开始 <input name="window_start" type="time" value="${esc(item.window_start || "")}" /></label>
-          <label class="field">每天结束 <input name="window_end" type="time" value="${esc(item.window_end || "")}" /></label>
-        </div>
-        <div class="checks">${weekdayChecks(item.weekdays)}</div>
-        <div class="btn-row item-actions">
-          <button class="btn" type="submit">保存这条</button>
-          <button class="btn ghost" type="button" data-action="top" data-id="${esc(item.id)}" ${index === 0 ? "disabled" : ""}>置顶</button>
+  const defaultSeconds = row.default_image_duration ?? 10;
+  const imageCount = row.items.filter(item => item.kind === "image").length;
+  const items = row.items.map((item, index) => `
+    <article class="entry" ${matchesName(item, editor.itemQuery) ? "" : "hidden"}>
+      <div class="entry-head">
+        <button class="expand" type="button" data-action="expand" data-id="${esc(item.id)}"
+          aria-expanded="${editor.expanded.has(item.id)}" aria-controls="edit-${esc(item.id)}">
+          <span class="ordinal">${index + 1}</span>${thumbnail(item)}
+          <span class="entry-name"><strong title="${esc(item.name)}">${esc(item.name)}</strong>
+            <small><span class="timing">${itemTiming(item, defaultSeconds)}</span><span class="dirty"> · 未保存</span></small>
+          </span>${icon("right")}
+        </button>
+        <button class="btn ghost" type="button" data-action="top" data-id="${esc(item.id)}" ${index === 0 ? "disabled" : ""}>置顶</button>
+      </div>
+      <div class="entry-body stack" id="edit-${esc(item.id)}" ${editor.expanded.has(item.id) ? "" : "hidden"}>
+        <form class="btn-row jump" data-form="position" data-id="${esc(item.id)}">
+          <label>移至第 <input type="number" aria-label="目标序号" name="position" min="1" max="${row.items.length}" value="${index + 1}" required /> 位</label>
+          <button class="btn ghost" type="submit">移动</button>
           <button class="btn ghost" type="button" data-action="move" data-id="${esc(item.id)}" data-dir="-1" ${index === 0 ? "disabled" : ""}>上移</button>
           <button class="btn ghost" type="button" data-action="move" data-id="${esc(item.id)}" data-dir="1" ${index === row.items.length - 1 ? "disabled" : ""}>下移</button>
-          <button class="btn ghost" type="button" data-action="delete-item" data-id="${esc(item.id)}">移除</button>
-        </div>
+        </form>
+        <form class="item stack" data-form="item" data-id="${esc(item.id)}">
+          <span class="draft-note" role="status"></span>
+          <label class="field">停留秒数（图片默认 ${defaultSeconds} 秒，视频留空播完）
+            <input name="duration_sec" type="number" min="1" max="3600" value="${item.duration_sec ?? ""}" />
+          </label>
+          <div class="btn-row">
+            <label class="field">开始日期 <input name="start_date" type="date" value="${esc(item.start_date || "")}" /></label>
+            <label class="field">结束日期 <input name="end_date" type="date" value="${esc(item.end_date || "")}" /></label>
+          </div>
+          <div class="btn-row">
+            <label class="field">每天开始 <input name="window_start" type="time" value="${esc(item.window_start || "")}" /></label>
+            <label class="field">每天结束 <input name="window_end" type="time" value="${esc(item.window_end || "")}" /></label>
+          </div>
+          <div class="checks">${weekdayChecks(item.weekdays)}</div>
+          <div class="btn-row item-actions">
+            <button class="btn" type="submit">保存这条</button>
+            <button class="btn ghost" type="button" data-action="delete-item" data-id="${esc(item.id)}">移除</button>
+          </div>
+        </form>
       </div>
-    </form>`).join("");
+    </article>`).join("");
   return `
     <a class="back" href="#/playlists">${icon("left")}播放排期</a>
     <div class="page-head">
@@ -589,14 +697,21 @@ function playlistHtml() {
       <span class="draft-note" role="status"></span>
       <button class="btn" type="submit">保存排期</button>
     </form>
-    <h3 class="block">播放内容</h3>
-    ${items || `<section class="panel"><h3>这条排期还是空的</h3><p>从下面选一条素材加进来。</p></section>`}
-    <form class="panel stack" data-form="add-item">
-      <h3>加入素材</h3>
-      ${mediaOptions
-        ? `<label class="field">素材 <select name="media_id">${mediaOptions}</select></label><button class="btn" type="submit">加入排期</button>`
-        : `<p>素材库是空的。<a href="#/media">先去上传</a>。</p>`}
-    </form>`;
+    <div class="block section-title"><h3>播放内容 · ${row.items.length} 条</h3></div>
+    ${pickerHtml()}
+    ${items ? `<section class="panel sequence">
+      <div class="btn-row sequence-tools">
+        <label class="search grow">${icon("search")}<input type="search" id="item-search" aria-label="搜索排期内容" placeholder="搜索排期内容" value="${esc(editor.itemQuery)}" /></label>
+        ${imageCount ? `<form class="btn-row" data-form="image-duration">
+          <label>图片时长 <input type="number" name="seconds" min="1" max="3600" required value="${esc(editor.seconds)}" /> 秒</label>
+          <button class="btn" type="submit">应用到全部 ${imageCount} 张图片</button>
+          <p role="alert" class="batch-error"></p>
+        </form>` : ""}
+      </div>
+      <p id="loop-estimate" class="quiet">${loopEstimate(row.items, defaultSeconds)}</p>
+      <p id="items-empty" class="empty" ${row.items.some(item => matchesName(item, editor.itemQuery)) ? "hidden" : ""}>没有匹配的排期内容</p>
+      ${items}
+    </section>` : ""}`;
 }
 
 function screenListHtml() {
@@ -860,7 +975,82 @@ async function saveItem(form, version) {
     else field.defaultValue = String(saved[field.name] ?? "");
   }
   trackDraft(form);
+  const timing = form.closest?.(".entry")?.querySelector(".timing");
+  if (timing) timing.textContent = itemTiming(saved, state.data.default_image_duration);
+  const estimate = document.querySelector("#loop-estimate");
+  if (estimate) estimate.textContent = loopEstimate(state.data.items, state.data.default_image_duration);
   if (!drafts.has(id)) flash(`已保存「${saved.name}」`);
+}
+
+// Apply only the response for this editor. Preserve other rows' in-memory drafts.
+async function writePlaylist(path, method, body, done) {
+  const current = editor;
+  if (current.busy || state.loading || !state.me) return;
+  if (document.querySelector('.item button[type="submit"]:disabled, #playlist-form button[type="submit"]:disabled')) {
+    throw new Error("请等当前排期保存完成后再试");
+  }
+  const version = pageVersion;
+  current.busy = true;
+  try {
+    const playlist = await api(`/api/playlists/${state.param}/${path}`, { method, body });
+    if (version !== pageVersion) return;
+    state.data = playlist;
+    state.error = "";
+    const message = done();
+    render();
+    flash(message);
+  } finally {
+    current.busy = false;
+  }
+}
+
+function moveItem(id, destination) {
+  const ids = state.data.items.map(item => item.id);
+  const from = ids.indexOf(id);
+  if (from < 0 || !Number.isInteger(destination) || destination < 0 ||
+      destination >= ids.length || from === destination) return;
+  ids.splice(from, 1);
+  ids.splice(destination, 0, id);
+  return writePlaylist("reorder", "POST", { ids }, () => `已移至第 ${destination + 1} 位`);
+}
+
+async function submitBatch(form) {
+  const error = form.querySelector(".batch-error");
+  error.textContent = "";
+  if (form.dataset.form === "add-item") {
+    const known = new Set(state.media.map(item => item.id));
+    if (!editor.selection.size) return;
+    if ([...editor.selection].some(id => !known.has(id))) {
+      error.textContent = "素材库已变化，请清空并重新选择";
+      return;
+    }
+    const ids = selectionOrder();
+    form.inert = true;
+    try {
+      await writePlaylist("items/batch", "POST", { media_ids: ids }, () => {
+        editor.selection.clear();
+        editor.mediaQuery = "";
+        editor.itemQuery = "";
+        editor.pickerOpen = false;
+        return `已按顺序加入 ${ids.length} 份素材`;
+      });
+    } finally {
+      form.inert = false;
+    }
+    return;
+  }
+  const ids = state.data.items.filter(item => item.kind === "image").map(item => item.id);
+  const seconds = Number(new FormData(form).get("seconds"));
+  if (!ids.length || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+    error.textContent = "图片时长必须是 1 至 3600 的整数";
+    return;
+  }
+  if (ids.some(id => drafts.get(id)?.has("duration_sec"))) {
+    error.textContent = "有图片时长尚未保存，请先保存单项或恢复原值";
+    return;
+  }
+  await writePlaylist("image-duration", "PUT", { item_ids: ids, duration_sec: seconds },
+    () => `已将 ${ids.length} 张图片设为 ${seconds} 秒，视频保持不变`);
 }
 
 async function onSubmit(event) {
@@ -870,7 +1060,7 @@ async function onSubmit(event) {
   const version = pageVersion;
   const kind = form.dataset.form;
   const submit = form.querySelector("button[type=submit]");
-  if (submit?.disabled) return;
+  if (submit?.disabled || (state.view === "playlist" && state.me && editor.busy)) return;
   if (submit) submit.disabled = true;
   try {
     if (kind === "login") {
@@ -917,13 +1107,12 @@ async function onSubmit(event) {
       await saveItem(form, version);
       return;
     }
-    if (kind === "add-item") {
-      const mediaId = new FormData(form).get("media_id");
-      await api(`/api/playlists/${state.param}/items`, {
-        method: "POST",
-        body: { media_id: mediaId, duration_sec: null, weekdays: [0, 1, 2, 3, 4, 5, 6] },
-      });
-      if (version === pageVersion && await loadRoute()) flash("已加入排期");
+    if (kind === "position") {
+      await moveItem(form.dataset.id, Number(new FormData(form).get("position")) - 1);
+      return;
+    }
+    if (kind === "add-item" || kind === "image-duration") {
+      await submitBatch(form);
       return;
     }
     if (kind === "screen") {
@@ -963,7 +1152,9 @@ async function onSubmit(event) {
   } catch (error) {
     if (version !== pageVersion) return;
     if (kind === "item") trackDraft(form, "保存失败，输入已保留。请重试：" + error.message);
-    else showError(error.message);
+    else if (kind === "add-item" || kind === "image-duration") {
+      form.querySelector(".batch-error").textContent = error.message;
+    } else showError(error.message);
   } finally {
     if (submit) submit.disabled = false;
   }
@@ -1061,12 +1252,33 @@ async function onClick(event) {
       if (version === pageVersion && await loadRoute()) flash("已删除");
       return;
     }
+    if (action === "select-results" || action === "clear-selection") {
+      if (action === "clear-selection") editor.selection.clear();
+      else {
+        for (const item of pickerMedia()) {
+          if (matchesName(item, editor.mediaQuery)) editor.selection.add(item.id);
+        }
+      }
+      updatePicker();
+      return;
+    }
+    if (action === "expand") {
+      const id = button.dataset.id;
+      const opening = !editor.expanded.has(id);
+      if (opening) editor.expanded.add(id);
+      else editor.expanded.delete(id);
+      button.setAttribute("aria-expanded", String(opening));
+      document.getElementById("edit-" + id).hidden = !opening;
+      return;
+    }
+    if (state.view === "playlist" && (state.loading || editor.busy)) return;
     if (action === "delete-item") {
       const id = button.dataset.id;
       if (drafts.has(id) && !window.confirm("这条内容有未保存的修改，确定移除吗？")) return;
       await api(`/api/items/${id}`, { method: "DELETE" });
       if (version === pageVersion) {
         drafts.delete(id);
+        editor.expanded.delete(id);
         await loadRoute();
       }
       return;
@@ -1084,34 +1296,22 @@ async function onClick(event) {
       const list = playlist ? "playlists" : "screens";
       await api(`/api/${list}/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (version === pageVersion) {
-        if (playlist) drafts.clear();
+        if (playlist) clearWork();
         location.hash = `#/${list}`;
       }
       return;
     }
-    if (action === "top") {
-      const ids = state.data.items.map((item) => item.id);
-      const index = ids.indexOf(button.dataset.id);
-      // Already first, or no longer in this schedule: nothing to write.
-      if (index <= 0) return;
-      // One click is one write: lock the button until the request settles.
+    if (action === "top" || action === "move") {
+      const id = button.dataset.id;
+      const index = state.data.items.findIndex(item => item.id === id);
+      const target = action === "top" ? 0 : index + Number(button.dataset.dir);
+      if (index < 0 || index === target || target < 0 || target >= state.data.items.length) return;
       button.disabled = true;
-      const [moved] = ids.splice(index, 1);
-      ids.unshift(moved);
-      await api(`/api/playlists/${state.param}/reorder`, { method: "POST", body: { ids } });
-      if (version === pageVersion) await loadRoute();
-      return;
-    }
-    if (action === "move") {
-      const ids = state.data.items.map((item) => item.id);
-      const index = ids.indexOf(button.dataset.id);
-      const next = index + Number(button.dataset.dir);
-      if (index < 0 || next < 0 || next >= ids.length) return;
-      const swap = ids[index];
-      ids[index] = ids[next];
-      ids[next] = swap;
-      await api(`/api/playlists/${state.param}/reorder`, { method: "POST", body: { ids } });
-      if (version === pageVersion) await loadRoute();
+      try {
+        await moveItem(id, target);
+      } finally {
+        button.disabled = false;
+      }
       return;
     }
     if (action === "power" || action === "probe") {
@@ -1259,6 +1459,11 @@ async function runUploads() {
 document.addEventListener("DOMContentLoaded", async () => {
   try { applyTheme(localStorage.getItem("lobbyloop-theme") === "dark"); } catch {}
   document.body.addEventListener("submit", onSubmit);
+  document.body.addEventListener("keydown", (event) => {
+    if (event.target.id === "picker-search" && event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+    }
+  });
   const preview = document.querySelector("#preview");
   preview.addEventListener("close", () => preview.replaceChildren());
   document.addEventListener("error", (event) => {
@@ -1266,16 +1471,44 @@ document.addEventListener("DOMContentLoaded", async () => {
   }, true);
   document.body.addEventListener("input", (event) => {
     if (event.target.id === "media-search") filterMedia();
+    if (event.target.id === "picker-search") {
+      editor.mediaQuery = event.target.value;
+      updatePicker();
+    }
+    if (event.target.id === "item-search") {
+      editor.itemQuery = event.target.value;
+      let matches = 0;
+      document.querySelectorAll(".entry").forEach((node, index) => {
+        node.hidden = !matchesName(state.data.items[index], editor.itemQuery);
+        if (!node.hidden) matches++;
+      });
+      document.querySelector("#items-empty").hidden = matches > 0;
+    }
+    if (event.target.name === "seconds") editor.seconds = event.target.value;
     const form = event.target.closest("form[data-form=item], #playlist-form");
     if (form) trackDraft(form);
   });
   document.body.addEventListener("click", onClick);
   document.body.addEventListener("change", (event) => {
+    if (event.target.id === "add-order") {
+      editor.order = event.target.value;
+      const list = document.querySelector(".picker-list");
+      list.innerHTML = pickerRows();
+      list.scrollTop = 0;
+    }
+    if (event.target.name === "media") {
+      if (event.target.checked) editor.selection.add(event.target.value);
+      else editor.selection.delete(event.target.value);
+      updatePicker();
+    }
     if (event.target.id === "file") {
       uploadList(event.target.files);
       event.target.value = "";
     }
   });
+  document.body.addEventListener("toggle", (event) => {
+    if (event.target.id === "picker" && event.target.isConnected) editor.pickerOpen = event.target.open;
+  }, true);
   document.body.addEventListener("dragover", (event) => {
     const zone = event.target.closest?.("#drop");
     if (zone) {
