@@ -155,7 +155,7 @@ textarea { min-height: 84px; resize: vertical; }
 .banner { background: var(--orange-soft); color: var(--accent); }
 .error, .fail { background: var(--bad-soft); color: var(--bad); }
 .flash, .ok { background: var(--good-soft); color: var(--good); }
-.flash { position: fixed; z-index: 5; left: 50%; top: 18px; transform: translateX(-50%); box-shadow: var(--shadow); max-width: min(460px, 90vw); width: max-content; }
+.flash { overflow-wrap: anywhere; position: fixed; z-index: 5; left: 50%; top: 18px; transform: translateX(-50%); box-shadow: var(--shadow); max-width: min(460px, 90vw); width: max-content; }
 .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; font-size: 12px; padding: 4px 10px; flex: none; }
 .pill:not(.ok,.fail) { background: var(--fill); color: var(--muted); }
 .pill:is(.sent,.pending,.running) { background: var(--orange-soft); color: var(--accent); }
@@ -244,6 +244,11 @@ textarea { min-height: 84px; resize: vertical; }
 .empty, .logs li.empty { display: flex; gap: 10px; justify-content: center; color: var(--muted); padding: 32px 0; font-size: 14px; }
 
 /* Library and media preview */
+.draft-note:empty { display: none; }
+.draft-note { color: var(--accent); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+form:has(.draft-note:not(:empty)) { border-color: var(--orange); }
+#upload-status { display: grid; gap: 12px; padding: 18px; margin-top: 14px; border-radius: var(--radius); background: var(--card); font-size: 14px; overflow-wrap: anywhere; }
+#upload-status .btn-row span { color: var(--bad); flex: 1 1 240px; min-width: 0; }
 .drop { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 17px; padding: 28px; width: 100%; background: var(--card); border: 1px dashed #bd6f375e; border-radius: var(--radius); text-align: left; }
 .drop::before { opacity: .85; background-size: auto 205%; background-position: right 40%; mask-image: linear-gradient(90deg, transparent max(50%, 100% - 382px), #000 96%); }
 .drop > * { pointer-events: none; }
