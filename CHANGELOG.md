@@ -7,6 +7,8 @@
 - Every item in the schedule editor gets a **置顶** button next to 上移 / 下移. It moves the item to the front with a single call to the existing reorder endpoint, leaves the other items in their order, and is disabled on the first item.
 - Saving a playlist item updates just that row. Unsaved edits stay with their items across sorting, failed saves and sign-in prompts. Leaving the editor warns before discarding changes.
 - The media library now reports batch totals and continues past invalid files. Retry or replace just the failed files. Authentication, network and server errors pause the queue until you resume it. Drafts and queued files stay in the current tab only.
+- Search and select multiple media files, then append them in selection or natural filename order in a single transaction. The original single-item endpoint is still available.
+- The compact playlist editor supports search, absolute positions, a loop estimate and one update for all image durations. Video durations and playback windows stay unchanged.
 - **Upgrade:** check the [credential requirements](README.md#deploy-the-dashboard--部署后台) before restarting. Use different random values for the admin password (15+ characters) and player token (16+ printable ASCII characters). Update players if the token changes. Custom players must send `X-TV-Token`. Sign in again after upgrading or changing the password.
 
 ## [1.2.2](https://github.com/cao-alter/lobbyloop/releases/tag/v1.2.2) · 2026-12-16

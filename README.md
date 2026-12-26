@@ -13,7 +13,7 @@
 | --- | --- |
 | [![Media library with two sample slides](docs/dashboard.png)](docs/dashboard.png) | [![Open studio slide playing on the Android TV emulator](docs/open-studio.png)](docs/open-studio.png) |
 
-The gallery playlist above uses two sample slides: [Open studio](docs/open-studio.png) and [Design talks](docs/design-talks.png). [View the schedule editor](docs/playlist.png) or [see the offline restart test](docs/playback.md).
+The gallery playlist above uses two sample slides: [Open studio](docs/open-studio.png) and [Design talks](docs/design-talks.png). [View the schedule editor](docs/batch-mobile.png) or [see the offline restart test](docs/playback.md).
 
 ## How it works
 
@@ -68,7 +68,9 @@ A successful run ends with `冒烟测试通过`. It exercises login, uploads, sc
 
 Use HTTPS for remote access. HTTPS requests automatically get a Secure session cookie. If your HTTPS-only reverse proxy connects to the app over HTTP, set `SESSION_COOKIE_SECURE=true`. Leave it unset for local HTTP. Login limits use the existing SQLite database. After a 429 response, wait for the number of seconds in `Retry-After` before signing in again.
 
-**First playlist:** open **素材库** (Media) and upload both sample images. In **播放排期** (Playlists), create a playlist, check **启用** (Enabled) and **默认屏幕** (`main`), then select **保存排期** (Save). Use **加入排期** to add each image. Set each duration to three seconds and click **保存这条** on each item. Leave dates and time windows empty for all-day playback.
+**First playlist:** open **素材库** (Media) and upload both sample images. In **播放排期** (Playlists), create a playlist, check **启用** (Enabled) and **默认屏幕** (`main`), then select **保存排期** (Save). Select both images in **加入素材**, then click **加入排期** once. Set **图片时长** to 3 and apply it to both images. Leave dates and time windows empty for all-day playback.
+
+**Editing larger playlists.** [Search the media library](docs/batch-picker.png) and select all matches without losing earlier picks. Append items in selection order or natural filename order (1, 2, 10). A missing file rejects the entire batch. Filtering the playlist only changes which rows are visible. Applying a duration updates every image in this playlist and leaves videos unchanged. [Expand a row](docs/batch-position.png) to edit its playback window or move it to an absolute position in the full list. The loop estimate assumes all items play once, regardless of scheduling rules.
 
 ## Android TV
 

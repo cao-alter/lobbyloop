@@ -5,7 +5,7 @@ const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
 const source = readFileSync(require.resolve("../backend/app/static/app.js"), "utf8");
 
-function dashboard({ items = [], upload, save } = {}) {
+function dashboard({ items = [], upload, save, batch } = {}) {
   const requests = [];
   const slow = [];
   const writes = [];
@@ -59,6 +59,9 @@ function dashboard({ items = [], upload, save } = {}) {
       if (path === "/api/dashboard") return new Promise((resolve) => slow.push(resolve));
       if (path === "/api/media") data = { media: [{ id: "x", name: "slide.png", kind: "image", size_bytes: 10 }] };
       if (path === "/api/screens") data = { screens: [] };
+      if (batch && (path.endsWith("/items/batch") || path.endsWith("/image-duration"))) {
+        await batch(JSON.parse(options.body));
+      }
       if (path.endsWith("/reorder")) {
         if (rejectReorder) {
           rejectReorder = false;
@@ -79,6 +82,12 @@ function dashboard({ items = [], upload, save } = {}) {
   run("state.me = { version: 'test' }");
   return {
     confirm, root, nodes, requests,
+    pick(media, ids, order) {
+      run("state").media = media;
+      const editor = run("editor");
+      editor.selection = new Set(ids);
+      editor.order = order;
+    },
     upload: files => context.uploadList(files),
     replace: (index, file) => context.retryUpload(index, file),
     edit: form => context.trackDraft(form),
@@ -405,4 +414,110 @@ test("a late item save cannot clear a newer draft after leaving and returning", 
   await request;
   assert.equal(app.pending(), true);
   assert.equal(next.note.textContent, "未保存");
+});
+
+function batchForm(kind, values = {}, id) {
+  const button = { disabled: false };
+  const error = { textContent: "" };
+  return {
+    dataset: { form: kind, id }, error, button,
+    fields: Object.entries(values).map(([name, value]) => ({ name, value })),
+    querySelector: selector => selector === ".batch-error" ? error : button,
+  };
+}
+
+const gallery = ["10", "2", "1"].map(id => ({ id, name: "海报 " + id + ".png", kind: "image" }));
+
+for (const order of ["selected", "name"]) {
+  test("one batch request, no follow-up reads, " + order + " order", async () => {
+    const bodies = [];
+    const app = dashboard({ batch: body => bodies.push(body) });
+    await app.go("#/playlists/show");
+    app.pick(gallery, ["10", "1", "2", "10"], order);
+    const form = batchForm("add-item");
+    const before = app.requests.length;
+    await Promise.all([app.submit(form), app.submit(form)]);
+    assert.deepEqual(app.requests.slice(before), [["POST", "/api/playlists/show/items/batch"]]);
+    assert.deepEqual(bodies, [{ media_ids: order === "name" ? ["1", "2", "10"] : ["10", "1", "2"] }]);
+    assert.equal(app.pending(), false);
+  });
+}
+
+test("a failed batch keeps selection and releases its lock for a retry", async () => {
+  const bodies = [];
+  const app = dashboard({ batch(body) {
+    bodies.push(body);
+    if (bodies.length === 1) throw new Error("暂时不可用");
+  } });
+  await app.go("#/playlists/show");
+  app.pick(gallery, ["2", "1"], "name");
+  const form = batchForm("add-item");
+  await app.submit(form);
+  assert.equal(form.error.textContent, "暂时不可用");
+  assert.equal(form.button.disabled, false);
+  assert.equal(form.inert, false);
+  assert.equal(app.pending(), true);
+  await app.submit(form);
+  assert.deepEqual(bodies, [{ media_ids: ["1", "2"] }, { media_ids: ["1", "2"] }]);
+  assert.equal(app.pending(), false);
+});
+
+test("a stale or empty selection never sends a partial batch", async () => {
+  const app = dashboard();
+  await app.go("#/playlists/show");
+  const before = app.requests.length;
+  const form = batchForm("add-item");
+  await app.submit(form);
+  app.pick(gallery, ["1", "missing"], "name");
+  await app.submit(form);
+  assert.match(form.error.textContent, /重新选择/);
+  assert.equal(app.requests.length, before);
+});
+
+test("a late batch cannot overwrite another playlist or its selection", async () => {
+  let release;
+  const app = dashboard({ batch: () => new Promise(resolve => { release = resolve; }) });
+  await app.go("#/playlists/one");
+  app.pick(gallery, ["10"], "name");
+  const request = app.submit(batchForm("add-item"));
+  await app.go("#/playlists/two");
+  app.pick(gallery, ["2"], "selected");
+  const html = app.root.innerHTML;
+  release();
+  await request;
+  assert.equal(app.root.innerHTML, html);
+  assert.equal(app.pending(), true);
+});
+
+test("batch seconds target all images, preserve videos and block conflicting drafts", async () => {
+  const bodies = [];
+  const items = schedule48.map((item, i) => i < 46 ? item : { ...item, kind: "video", duration_sec: null });
+  const app = dashboard({ items, batch: body => bodies.push(body) });
+  await app.go("#/playlists/show");
+  assert.match(app.root.innerHTML, /未计入 2 条时长未知的视频/);
+  const form = batchForm("image-duration", { seconds: "8" });
+  const draft = itemForm(items[0]);
+  draft.duration.value = "12";
+  app.edit(draft);
+  await app.submit(form);
+  assert.match(form.error.textContent, /尚未保存/);
+  assert.equal(bodies.length, 0);
+  draft.duration.value = draft.duration.defaultValue;
+  app.edit(draft);
+  await app.submit(form);
+  assert.deepEqual(bodies, [{ item_ids: ids48.slice(0, 46), duration_sec: 8 }]);
+  assert.deepEqual(app.requests.at(-1), ["PUT", "/api/playlists/show/image-duration"]);
+});
+
+test("absolute positions are one-based, bounded and leave all other rows in order", async () => {
+  const app = dashboard({ items: schedule48 });
+  await app.go("#/playlists/show");
+  const move = n => app.submit(batchForm("position", { position: String(n) }, ids48[47]));
+  for (const invalid of [0, 49, 2.5, 48]) await move(invalid);
+  assert.deepEqual(app.writes(), []);
+  await move(10);
+  assert.deepEqual(app.order(), [...ids48.slice(0, 9), ids48[47], ...ids48.slice(9, 47)]);
+  await move(48);
+  assert.deepEqual(app.order(), ids48);
+  assert.equal(app.writes().length, 2);
 });

@@ -482,6 +482,48 @@ def add_item(playlist_id: str, media_id: str, fields: dict) -> dict:
     return next(item for item in playlist["items"] if item["id"] == item_id)
 
 
+def add_items(playlist_id: str, media_ids: list[str]) -> dict:
+    if not isinstance(media_ids, list) or not media_ids:
+        raise ValueError("请至少选择一个素材")
+    if not all(isinstance(media_id, str) and media_id.strip() for media_id in media_ids):
+        raise ValueError("素材列表格式不正确")
+    if len(set(media_ids)) != len(media_ids):
+        raise ValueError("同一次批量加入不能包含重复素材")
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not one(conn, "SELECT id FROM playlists WHERE id = ?", (playlist_id,)):
+            raise ValueError("找不到这个排期")
+        existing_media: set[str] = set()
+        for start in range(0, len(media_ids), 500):
+            chunk = media_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = all_rows(
+                conn,
+                f"SELECT id FROM media WHERE id IN ({placeholders})",
+                tuple(chunk),
+            )
+            existing_media.update(row["id"] for row in rows)
+        if len(existing_media) != len(media_ids):
+            raise ValueError("部分素材已失效，未加入任何内容。请刷新素材库后重试")
+        current = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) AS m FROM playlist_items WHERE playlist_id = ?",
+            (playlist_id,),
+        ).fetchone()["m"]
+        base_order = int(current) + 1
+        stamp = now_iso()
+        conn.executemany(
+            """INSERT INTO playlist_items
+               (id, playlist_id, media_id, sort_order, weekdays, created_at)
+               VALUES (?, ?, ?, ?, '0,1,2,3,4,5,6', ?)""",
+            ((secrets.token_hex(6), playlist_id, media_id, base_order + offset, stamp)
+             for offset, media_id in enumerate(media_ids)),
+        )
+    playlist = get_playlist(playlist_id)
+    if playlist is None:
+        raise ValueError("找不到这个排期")
+    return playlist
+
+
 def update_item(item_id: str, fields: dict) -> dict:
     with connect() as conn:
         row = one(conn, "SELECT playlist_id FROM playlist_items WHERE id = ?", (item_id,))
@@ -512,6 +554,25 @@ def delete_item(item_id: str) -> None:
         if not one(conn, "SELECT id FROM playlist_items WHERE id = ?", (item_id,)):
             raise ValueError("找不到这条内容")
         conn.execute("DELETE FROM playlist_items WHERE id = ?", (item_id,))
+
+
+def set_image_duration(playlist_id: str, item_ids: list[str], seconds: int) -> None:
+    """Only change the images the editor showed when the user applied the batch."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        images = all_rows(
+            conn,
+            """SELECT i.id FROM playlist_items i JOIN media m ON m.id = i.media_id
+               WHERE i.playlist_id = ? AND m.kind = 'image'""",
+            (playlist_id,),
+        )
+        if not images or sorted(item_ids) != sorted(row["id"] for row in images):
+            raise ValueError("排期中的图片已变化，请刷新后重试")
+        conn.execute(
+            """UPDATE playlist_items SET duration_sec = ?
+               WHERE playlist_id = ? AND media_id IN (SELECT id FROM media WHERE kind = 'image')""",
+            (seconds, playlist_id),
+        )
 
 
 def reorder_items(playlist_id: str, ordered_ids: list[str]) -> None:
