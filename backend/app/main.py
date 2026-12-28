@@ -20,7 +20,7 @@ from app import auth, media_store, power_control, repo
 from app.config import get_settings
 from app.power_control import BusyError
 from app.schedule import crossed_minute, next_power_event, scheduler_wait_seconds
-from app.sync import build_sync, power_view
+from app.sync import build_preview, build_sync, power_view
 from app.validate import (
     adb_port,
     date_pair,
@@ -523,6 +523,18 @@ def create_app() -> FastAPI:
             raise _json_error(404, str(exc)) from exc
         return {"ok": True}
 
+    @app.post("/api/playlists/{playlist_id}/duplicate")
+    async def playlist_duplicate(playlist_id: str, request: Request):
+        _guard(request)
+        raw_body = await request.body()
+        data = await _json(request) if raw_body.strip() else {}
+        try:
+            duplicated = repo.duplicate_playlist(playlist_id, data.get("name"))
+        except ValueError as exc:
+            status = 404 if "找不到这个排期" in str(exc) else 400
+            raise _json_error(status, str(exc)) from exc
+        return public_playlist(duplicated, with_items=True)
+
     @app.post("/api/playlists/{playlist_id}/items")
     async def item_create(playlist_id: str, request: Request):
         _guard(request)
@@ -662,6 +674,17 @@ def create_app() -> FastAPI:
     def screen_get(screen_id: str, request: Request):
         _guard(request)
         return _screen_detail(screen_id)
+
+    @app.get("/api/screens/{screen_id}/preview")
+    def screen_preview(screen_id: str, request: Request, at: str | None = None):
+        _guard(request)
+        try:
+            result = build_preview(screen_id, at or "")
+        except ValueError as exc:
+            raise _json_error(400, str(exc)) from exc
+        if result is None:
+            raise _json_error(404, "找不到这块屏幕")
+        return result
 
     @app.put("/api/screens/{screen_id}")
     async def screen_put(screen_id: str, request: Request):

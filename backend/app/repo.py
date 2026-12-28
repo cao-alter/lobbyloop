@@ -302,6 +302,20 @@ def load_playback(screen_id: str) -> dict | None:
         return {"screen": screen, "schedules": schedules, "items": items, "commands": commands}
 
 
+def load_preview(screen_id: str) -> dict | None:
+    with connect() as conn:
+        screen = one(conn, "SELECT * FROM screens WHERE id = ?", (screen_id,))
+        if screen is None:
+            return None
+        schedules = all_rows(
+            conn,
+            "SELECT weekday, on_time, off_time, enabled FROM power_schedules WHERE screen_id = ? ORDER BY weekday",
+            (screen_id,),
+        )
+        items = all_rows(conn, ITEMS_SQL, (screen_id,))
+        return {"screen": screen, "schedules": schedules, "items": items}
+
+
 def insert_media(record: dict) -> dict:
     with connect() as conn:
         conn.execute(
@@ -445,6 +459,82 @@ def delete_playlist(playlist_id: str) -> None:
         if not one(conn, "SELECT id FROM playlists WHERE id = ?", (playlist_id,)):
             raise ValueError("找不到这个排期")
         conn.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+
+
+def _duplicate_name(source_name: str, custom_name: str | None) -> str:
+    if custom_name is not None:
+        if not isinstance(custom_name, str):
+            raise ValueError("排期名称格式不正确")
+        cleaned = custom_name.strip()
+        if cleaned:
+            if len(cleaned) > 80:
+                raise ValueError("排期名称请控制在 80 字以内")
+            return cleaned
+    suffix = " 副本"
+    base = (source_name or "").strip()
+    prefix = base[: 80 - len(suffix)].rstrip()
+    return f"{prefix}{suffix}" if prefix else "副本"
+
+
+def duplicate_playlist(playlist_id: str, name: str | None = None) -> dict:
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        source = one(conn, "SELECT * FROM playlists WHERE id = ?", (playlist_id,))
+        if source is None:
+            raise ValueError("找不到这个排期")
+        target_name = _duplicate_name(source["name"], name)
+        items = all_rows(
+            conn,
+            """SELECT media_id, duration_sec, start_date, end_date,
+                      window_start, window_end, weekdays
+               FROM playlist_items
+               WHERE playlist_id = ?
+               ORDER BY sort_order ASC, id ASC""",
+            (playlist_id,),
+        )
+        new_id = secrets.token_hex(6)
+        stamp = now_iso()
+        conn.execute(
+            """INSERT INTO playlists
+               (id, name, enabled, exclusive, priority, start_date, end_date, created_at, updated_at)
+               VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)""",
+            (
+                new_id,
+                target_name,
+                1 if source.get("exclusive") else 0,
+                source.get("priority") or 0,
+                source.get("start_date"),
+                source.get("end_date"),
+                stamp,
+                stamp,
+            ),
+        )
+        if items:
+            conn.executemany(
+                """INSERT INTO playlist_items
+                   (id, playlist_id, media_id, sort_order, duration_sec, start_date, end_date,
+                    window_start, window_end, weekdays, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    (
+                        secrets.token_hex(6),
+                        new_id,
+                        item["media_id"],
+                        index,
+                        item["duration_sec"],
+                        item["start_date"],
+                        item["end_date"],
+                        item["window_start"],
+                        item["window_end"],
+                        item["weekdays"] or "0,1,2,3,4,5,6",
+                        stamp,
+                    )
+                    for index, item in enumerate(items)
+                ),
+            )
+    playlist = get_playlist(new_id)
+    assert playlist is not None
+    return playlist
 
 
 def add_item(playlist_id: str, media_id: str, fields: dict) -> dict:

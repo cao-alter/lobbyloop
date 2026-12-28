@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime, timedelta
 
 from app.config import get_settings
 from app.db import now_iso
-from app.repo import load_playback
+from app.repo import load_playback, load_preview
+
 from app.schedule import (
     ItemRule,
     date_in_range,
@@ -22,6 +24,8 @@ from app.schedule import (
     power_should_play,
     resolve_power_mode,
 )
+
+_PREVIEW_AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\Z")
 
 
 def _filled_schedules(rows: list[dict]) -> list[dict]:
@@ -87,6 +91,156 @@ def _rules_for(row: dict) -> tuple[ItemRule, ItemRule]:
     return playlist_rule, item_rule
 
 
+def parse_preview_at(value: str | None, tz=None) -> tuple[datetime, str]:
+    if not isinstance(value, str) or not _PREVIEW_AT.match(value):
+        raise ValueError("预览时间格式应为 YYYY-MM-DDTHH:MM")
+    zone = tz if tz is not None else get_settings().tz
+    try:
+        moment = datetime(
+            int(value[0:4]),
+            int(value[5:7]),
+            int(value[8:10]),
+            int(value[11:13]),
+            int(value[14:16]),
+            tzinfo=zone,
+        )
+    except ValueError as exc:
+        raise ValueError("预览日期或时间无效") from exc
+    return moment, value
+
+
+def _in_prefetch(rule: ItemRule, today: date, prefetch_days: int) -> bool:
+    if prefetch_days > 0 and today > date.max - timedelta(days=prefetch_days):
+        return not (rule.end_date and rule.end_date < today)
+    return item_in_prefetch(rule, today, prefetch_days)
+
+
+def _evaluate_items(
+    rows: list[dict],
+    moment: datetime,
+    *,
+    include_prefetch: bool,
+    prefetch_days: int = 0,
+) -> tuple[list[tuple[dict, bool, bool]], bool, bool]:
+    today = moment.date()
+    candidates: list[tuple[dict, bool]] = []
+    exclusive_playlists: set[str] = set()
+    for row in rows:
+        playlist_rule, item_rule = _rules_for(row)
+        if include_prefetch:
+            if not _in_prefetch(playlist_rule, today, prefetch_days):
+                continue
+            if not _in_prefetch(item_rule, today, prefetch_days):
+                continue
+        playlist_today = date_in_range(today, playlist_rule.start_date, playlist_rule.end_date)
+        raw_active = playlist_today and item_active(item_rule, moment)
+        if not include_prefetch and not raw_active:
+            continue
+        if raw_active and row.get("exclusive"):
+            exclusive_playlists.add(row["playlist_id"])
+        candidates.append((row, raw_active))
+    exclusive_active = bool(exclusive_playlists)
+    overlap = len(exclusive_playlists) >= 2
+    evaluated: list[tuple[dict, bool, bool]] = []
+    for row, raw_active in candidates:
+        covered = raw_active and exclusive_active and not row.get("exclusive")
+        active = raw_active and not covered
+        evaluated.append((row, active, covered))
+    return evaluated, exclusive_active, overlap
+
+
+def _safe_next_power_event(schedules: list[dict], moment: datetime) -> dict | None:
+    try:
+        return next_power_event(schedules, moment)
+    except OverflowError:
+        return None
+
+
+def _preview_item(row: dict) -> dict:
+    return {
+        "item_id": row["id"],
+        "playlist_id": row["playlist_id"],
+        "playlist_name": row["playlist_name"],
+        "name": row["original_name"],
+        "kind": row["kind"],
+        "exclusive": bool(row.get("exclusive")),
+    }
+
+
+def _preview_reason(
+    *,
+    mode: str,
+    source: str,
+    has_items: bool,
+    exclusive_active: bool,
+    has_covered: bool,
+    overlap: bool,
+) -> str:
+    if mode == "blackout":
+        if source == "override":
+            return "当前处于临时黑屏覆盖状态，此时将保持黑屏"
+        return "此时不在开关机计划时段内，屏幕将按计划黑屏"
+    prefix = ""
+    if source == "override":
+        prefix = "当前处于临时开屏覆盖状态，"
+    elif source == "schedule_no_blackout":
+        prefix = "此时不在开关机计划时段内（已关闭软件黑屏），"
+    if not has_items:
+        return f"{prefix}此时没有生效的排期内容"
+    if overlap:
+        tail = "并覆盖了普通排期" if has_covered else "将按优先级合并播放"
+        return f"{prefix}有多个独占排期同时生效，{tail}"
+    if exclusive_active:
+        tail = "，普通排期已被覆盖" if has_covered else ""
+        return f"{prefix}由独占排期生效播放{tail}"
+    return f"{prefix}按生效排期正常播放"
+
+
+def build_preview(screen_id: str, at: str) -> dict | None:
+    settings = get_settings()
+    moment, at_text = parse_preview_at(at, settings.tz)
+    bundle = load_preview(screen_id)
+    if bundle is None:
+        return None
+    screen = bundle["screen"]
+    power = power_view(screen, bundle["schedules"], moment)
+    mode = power["mode"]
+    source = power["source"]
+    if mode == "blackout":
+        items: list[dict] = []
+        covered: list[dict] = []
+        exclusive_active = False
+        overlap = False
+    else:
+        evaluated, exclusive_active, overlap = _evaluate_items(
+            bundle["items"],
+            moment,
+            include_prefetch=False,
+        )
+        items = [_preview_item(row) for row, active, _ in evaluated if active]
+        covered = [_preview_item(row) for row, _, is_covered in evaluated if is_covered]
+    reason = _preview_reason(
+        mode=mode,
+        source=source,
+        has_items=bool(items),
+        exclusive_active=exclusive_active,
+        has_covered=bool(covered),
+        overlap=overlap,
+    )
+    return {
+        "screen_id": screen["id"],
+        "screen_name": screen["name"],
+        "timezone": settings.timezone_name,
+        "at": at_text,
+        "mode": mode,
+        "source": source,
+        "reason": reason,
+        "items": items,
+        "covered": covered,
+        "overlap": overlap,
+    }
+
+
 def build_sync(screen_id: str, now: datetime | None = None) -> dict | None:
     bundle = load_playback(screen_id)
     if bundle is None:
@@ -95,18 +249,14 @@ def build_sync(screen_id: str, now: datetime | None = None) -> dict | None:
     moment = now or datetime.now(settings.tz)
     screen = bundle["screen"]
     power = power_view(screen, bundle["schedules"], moment)
-    exclusive_active = False
+    evaluated, _, _ = _evaluate_items(
+        bundle["items"],
+        moment,
+        include_prefetch=True,
+        prefetch_days=settings.prefetch_days,
+    )
     prepared: list[dict] = []
-    for row in bundle["items"]:
-        playlist_rule, item_rule = _rules_for(row)
-        if not item_in_prefetch(playlist_rule, moment.date(), settings.prefetch_days):
-            continue
-        if not item_in_prefetch(item_rule, moment.date(), settings.prefetch_days):
-            continue
-        playlist_today = date_in_range(moment.date(), playlist_rule.start_date, playlist_rule.end_date)
-        active = playlist_today and item_active(item_rule, moment)
-        if active and row.get("exclusive"):
-            exclusive_active = True
+    for row, active, _ in evaluated:
         prepared.append(
             {
                 "item_id": row["id"],
@@ -133,10 +283,6 @@ def build_sync(screen_id: str, now: datetime | None = None) -> dict | None:
                 "priority": row["priority"],
             }
         )
-    if exclusive_active:
-        for item in prepared:
-            if item["active"] and not item["exclusive"]:
-                item["active"] = False
     revision_blob = {
         "items": prepared,
         "power_mode": power["mode"],
@@ -160,7 +306,7 @@ def build_sync(screen_id: str, now: datetime | None = None) -> dict | None:
             for row in bundle["commands"]
         ],
         "items": prepared,
-        "next_event": next_power_event(bundle["schedules"], moment),
+        "next_event": _safe_next_power_event(bundle["schedules"], moment),
     }
 
 
