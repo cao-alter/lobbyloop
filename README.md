@@ -72,6 +72,10 @@ Use HTTPS for remote access. HTTPS requests automatically get a Secure session c
 
 **Editing larger playlists.** [Search the media library](docs/batch-picker.png) and select all matches without losing earlier picks. Append items in selection order or natural filename order (1, 2, 10). A missing file rejects the entire batch. Filtering the playlist only changes which rows are visible. Applying a duration updates every image in this playlist and leaves videos unchanged. [Expand a row](docs/batch-position.png) to edit its playback window or move it to an absolute position in the full list. The loop estimate assumes all items play once, regardless of scheduling rules.
 
+**Draft copies.** In playlist details, select [**复制为草稿**](docs/draft-copy.png) to clone saved settings and items. The draft gets an editable `副本` name (80 characters max), reuses media in order and keeps schedule, duration, exclusive and priority rules. It starts disabled with empty screen bindings, keeping originals and live playback intact until you enable it, bind screens and save.
+
+**Time preview.** On **屏幕管理** (Screens), open [**指定时间预览**](docs/time-preview.png) and choose a screen, date and minute in the server `TZ` time zone. Results show eligible items, normal items covered by exclusive playlists, blackout reasons and exclusive overlap flags. Preview is strictly read-only and predicts the schedule from saved rules alone, keeping data, commands and system time intact.
+
 ## Android TV
 
 Use JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Set `ANDROID_HOME`, then:

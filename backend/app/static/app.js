@@ -52,12 +52,21 @@ const state = {
 const drafts = new Map();
 let uploads = null;
 let editor = newEditor();
+let timePreview = newTimePreview();
 
 function newEditor() {
   return {
     selection: new Set(), mediaQuery: "", order: "selected", pickerOpen: null,
-    itemQuery: "", expanded: new Set(), seconds: 8, busy: false,
+    itemQuery: "", expanded: new Set(), seconds: 8, busy: false, notice: "",
   };
+}
+
+function newTimePreview(token = 0) {
+  return { screen_id: "", date: "", time: "", loading: false, error: "", result: null, token };
+}
+
+function resetTimePreview() {
+  timePreview = newTimePreview(timePreview.token + 1);
 }
 
 function hasPendingWork() {
@@ -74,6 +83,7 @@ function clearWork() {
   drafts.clear();
   uploads = null;
   editor = newEditor();
+  resetTimePreview();
 }
 
 function esc(value) {
@@ -535,6 +545,190 @@ function weekdayChecks(selected) {
   `).join("");
 }
 
+function dateRangeText(start, end) {
+  if (start && end) return `${start} 至 ${end}`;
+  if (start) return `${start} 起`;
+  if (end) return `至 ${end}`;
+  return "";
+}
+
+function itemScheduleText(item) {
+  const date = dateRangeText(item.start_date, item.end_date) || "不限日期";
+  const rawDays = Array.isArray(item.weekdays) && item.weekdays.length
+    ? [...new Set(item.weekdays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b)
+    : [0, 1, 2, 3, 4, 5, 6];
+  const days = rawDays.length === 7 ? "每天" : rawDays.map((d) => WD[d]).join("、");
+  const windowText = item.window_start && item.window_end
+    ? `${item.window_start}–${item.window_end}`
+    : item.window_start
+      ? `${item.window_start} 起`
+      : item.window_end
+        ? `至 ${item.window_end}`
+        : "全天";
+  return `${date} · ${days} · ${windowText}`;
+}
+
+function duplicateNotice(row) {
+  const dates = dateRangeText(row.start_date, row.end_date) || "不限";
+  const count = Array.isArray(row.items) ? row.items.length : 0;
+  const itemsPart = count ? `及 ${count} 条内容的日期、星期与时段设置` : "（当前无条目）";
+  return `已复制为草稿：默认停用、未绑定屏幕；已沿用排期日期（${dates}）${itemsPart}。核对无误后再绑定屏幕并启用。`;
+}
+
+function kindLabel(kind) {
+  if (kind === "image") return "图片";
+  if (kind === "video") return "视频";
+  return kind || "素材";
+}
+
+function previewSourceLabel(source, mode) {
+  if (source === "override") return mode === "blackout" ? "临时息屏" : "临时播放";
+  if (source === "schedule") return mode === "blackout" ? "计划黑屏时段" : "计划播放时段";
+  if (source === "default" || source === "none" || !source) return "默认排期规则";
+  return String(source);
+}
+
+function defaultPreviewClock() {
+  const iso = state.health?.time;
+  const match = typeof iso === "string" && iso.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+  if (match) return { date: match[1], time: match[2] };
+  const tz = state.health?.timezone;
+  if (tz && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+    try {
+      const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: tz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        }).formatToParts(new Date()).map((part) => [part.type, part.value])
+      );
+      if (parts.year && parts.month && parts.day && parts.hour && parts.minute) {
+        return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+      }
+    } catch {}
+  }
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return {
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+  };
+}
+
+function timePreviewResultHtml() {
+  if (timePreview.loading) return `<p class="quiet" role="status">正在按服务器时区预测排期…</p>`;
+  if (timePreview.error) return `<p class="error" role="alert">${esc(timePreview.error)}</p>`;
+  const res = timePreview.result;
+  if (!res) return "";
+  const blackout = res.mode === "blackout";
+  const items = Array.isArray(res.items) ? res.items : [];
+  const covered = Array.isArray(res.covered) ? res.covered : [];
+  const tz = res.timezone || state.health?.timezone || "";
+  const atText = clockText(res.at) || res.at || "";
+  const sourceText = previewSourceLabel(res.source, res.mode);
+  const renderList = (list, isCovered) => list.map((item, index) => `
+    <li class="preview-item">
+      ${isCovered ? "" : `<span class="ordinal">${index + 1}</span>`}
+      <div class="grow">
+        <strong>${esc(item.name)}</strong>
+        <small>
+          <a href="#/playlists/${esc(encodeURIComponent(item.playlist_id || ""))}">${esc(item.playlist_name || item.playlist_id || "未命名排期")}</a>
+          · ${esc(kindLabel(item.kind))}${item.exclusive ? " · 独占" : ""}
+        </small>
+      </div>
+      ${isCovered ? `<span class="pill">被覆盖</span>` : (item.exclusive ? `<span class="pill sent">独占</span>` : "")}
+    </li>`).join("");
+  return `
+    <div class="stack">
+      <div class="preview-meta">
+        <div class="preview-meta-info">
+          <strong>${esc(res.screen_name || res.screen_id)} <span class="screen-id">(${esc(res.screen_id)})</span></strong>
+          <small>预测时间：${esc(atText)}${tz ? ` · ${esc(tz)}` : ""} · ${esc(sourceText)}</small>
+        </div>
+        <span class="pill ${blackout ? "fail" : "ok"}">${blackout ? "黑屏" : "应播内容"}</span>
+      </div>
+      <p class="quiet">排期预测仅供参考，不代表电视当前实际播放状态。</p>
+      ${blackout ? `
+        <div class="preview-blackout" role="status">
+          <strong>黑屏原因</strong>
+          <p>${esc(res.reason || "该时刻处于黑屏状态")}</p>
+        </div>
+      ` : `
+        <p class="preview-reason"><strong>预测原因：</strong>${esc(res.reason || "按当前生效排期播放")}</p>
+      `}
+      ${res.overlap ? `<p class="banner preview-overlap" role="alert">重叠提醒：该时刻至少有两份不同独占排期同时生效，请核对优先级与排期时间。</p>` : ""}
+      ${blackout ? `<p class="quiet">黑屏时段无应播素材。</p>` : `
+        <div class="preview-section">
+          <h4>应播内容 · ${items.length} 条</h4>
+          ${items.length ? `<ol class="preview-items">${renderList(items, false)}</ol>` : `<p class="quiet">该时刻没有命中的可播素材。</p>`}
+        </div>
+      `}
+      ${covered.length ? `
+        <div class="preview-section">
+          <h4>因独占被覆盖的普通内容 · ${covered.length} 条</h4>
+          <ul class="preview-items covered">${renderList(covered, true)}</ul>
+        </div>
+      ` : ""}
+    </div>`;
+}
+
+function renderTimePreviewResult() {
+  const node = document.querySelector("#time-preview-result");
+  if (node) node.innerHTML = timePreviewResultHtml();
+}
+
+function onTimePreviewInput(form, target) {
+  if (target && (target.name === "screen_id" || target.name === "date" || target.name === "time")) {
+    timePreview[target.name] = target.value;
+  }
+  timePreview.token += 1;
+  timePreview.loading = false;
+  timePreview.result = null;
+  timePreview.error = "";
+  const submit = form?.querySelector?.("button[type=submit]");
+  if (submit) submit.disabled = false;
+  renderTimePreviewResult();
+}
+
+function timePreviewSectionHtml(rows) {
+  const defaults = defaultPreviewClock();
+  const selectedScreen = rows.some((screen) => screen.id === timePreview.screen_id)
+    ? timePreview.screen_id
+    : (rows[0]?.id || "");
+  if (!timePreview.date) timePreview.date = defaults.date;
+  if (!timePreview.time) timePreview.time = defaults.time;
+  timePreview.screen_id = selectedScreen;
+  const screenOptions = rows.length
+    ? rows.map((screen) => `<option value="${esc(screen.id)}" ${screen.id === selectedScreen ? "selected" : ""}>${esc(screen.name)} (${esc(screen.id)})</option>`).join("")
+    : `<option value="">暂无屏幕</option>`;
+  const tzNote = state.health?.timezone ? `（${esc(state.health.timezone)}）` : "";
+  const disabled = rows.length ? "" : "disabled";
+  return `
+    <section class="block">
+      <h3>指定时间预览</h3>
+      <div class="panel stack">
+        <p class="quiet">按服务器时区${tzNote}预测屏幕在指定时刻的应播内容，仅用于排期预演，不代表实际播放，也不会下发控制命令。</p>
+        <form class="preview-form" data-form="time-preview">
+          <label class="field">屏幕
+            <select name="screen_id" required ${disabled}>${screenOptions}</select>
+          </label>
+          <label class="field">日期
+            <input name="date" type="date" required value="${esc(timePreview.date)}" ${disabled} />
+          </label>
+          <label class="field">时间
+            <input name="time" type="time" required value="${esc(timePreview.time)}" ${disabled} />
+          </label>
+          <button class="btn" type="submit" ${disabled}>${icon("clock")}预览排期</button>
+        </form>
+        <div id="time-preview-result" class="preview-result" aria-live="polite">${timePreviewResultHtml()}</div>
+      </div>
+    </section>`;
+}
+
 function matchesName(item, query) {
   return item.name.toLowerCase().includes(query.trim().toLowerCase());
 }
@@ -636,6 +830,7 @@ function playlistHtml() {
           <span class="ordinal">${index + 1}</span>${thumbnail(item)}
           <span class="entry-name"><strong title="${esc(item.name)}">${esc(item.name)}</strong>
             <small><span class="timing">${itemTiming(item, defaultSeconds)}</span><span class="dirty"> · 未保存</span></small>
+            <small class="entry-schedule">${esc(itemScheduleText(item))}</small>
           </span>${icon("right")}
         </button>
         <button class="btn ghost" type="button" data-action="top" data-id="${esc(item.id)}" ${index === 0 ? "disabled" : ""}>置顶</button>
@@ -675,8 +870,12 @@ function playlistHtml() {
         <h2>${esc(row.name)}</h2>
         <p class="quiet">日期留空表示不限，时段留空表示全天。到结束时刻即切换下一条。</p>
       </div>
-      <button class="btn danger" type="button" data-action="delete-playlist">删除排期</button>
+      <div class="row-actions">
+        <button class="btn ghost" type="button" data-action="duplicate-playlist">复制为草稿</button>
+        <button class="btn danger" type="button" data-action="delete-playlist">删除排期</button>
+      </div>
     </div>
+    ${editor.notice ? `<p id="duplicate-notice" class="banner" role="status">${esc(editor.notice)}</p>` : ""}
     <form id="playlist-form" class="panel stack settings" data-form="playlist">
       <label class="field">名称 <input name="name" value="${esc(row.name)}" required /></label>
       <div class="checks">
@@ -733,7 +932,8 @@ function screenListHtml() {
       <label class="field">屏幕名称 <input name="name" required placeholder="例如走廊屏" /></label>
       <button class="btn" type="submit">${icon("plus")}添加屏幕</button>
     </form>
-    <section class="block"><h3>全部屏幕</h3><div class="panel list">${cards || `<p class="empty">还没有屏幕</p>`}</div></section>`;
+    <section class="block"><h3>全部屏幕</h3><div class="panel list">${cards || `<p class="empty">还没有屏幕</p>`}</div></section>
+    ${timePreviewSectionHtml(rows)}`;
 }
 
 function lastSuccessText(row) {
@@ -884,6 +1084,7 @@ async function loadRoute(background = false) {
   if (confirm.open) confirm.close("cancel");
   if (changed) clearWork();
   if (changed || !state.me) {
+    resetTimePreview();
     state.data = null;
     state.media = [];
     state.screens = [];
@@ -975,7 +1176,10 @@ async function saveItem(form, version) {
     else field.defaultValue = String(saved[field.name] ?? "");
   }
   trackDraft(form);
-  const timing = form.closest?.(".entry")?.querySelector(".timing");
+  const entry = form.closest?.(".entry");
+  const schedule = entry?.querySelector(".entry-schedule");
+  if (schedule) schedule.textContent = itemScheduleText(saved);
+  const timing = entry?.querySelector(".timing");
   if (timing) timing.textContent = itemTiming(saved, state.data.default_image_duration);
   const estimate = document.querySelector("#loop-estimate");
   if (estimate) estimate.textContent = loopEstimate(state.data.items, state.data.default_image_duration);
@@ -1061,6 +1265,8 @@ async function onSubmit(event) {
   const kind = form.dataset.form;
   const submit = form.querySelector("button[type=submit]");
   if (submit?.disabled || (state.view === "playlist" && state.me && editor.busy)) return;
+  if (kind === "time-preview" && timePreview.loading) return;
+  let previewToken = 0;
   if (submit) submit.disabled = true;
   try {
     if (kind === "login") {
@@ -1083,6 +1289,40 @@ async function onSubmit(event) {
       if (version === pageVersion) location.hash = `#/screens/${created.id}`;
       return;
     }
+    if (kind === "time-preview") {
+      const data = new FormData(form);
+      const screenId = String(data.get("screen_id") || "").trim();
+      const date = String(data.get("date") || "").trim();
+      const rawTime = String(data.get("time") || "").trim();
+      timePreview.screen_id = screenId;
+      timePreview.date = date;
+      timePreview.time = rawTime.slice(0, 5);
+      if (!screenId) {
+        timePreview.error = "请先选择屏幕";
+        timePreview.result = null;
+        renderTimePreviewResult();
+        return;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}(?::\d{2})?$/.test(rawTime)) {
+        timePreview.error = "请填写完整的日期和时间（精确到分钟）";
+        timePreview.result = null;
+        renderTimePreviewResult();
+        return;
+      }
+      const at = `${date}T${rawTime.slice(0, 5)}`;
+      previewToken = ++timePreview.token;
+      timePreview.loading = true;
+      timePreview.error = "";
+      timePreview.result = null;
+      renderTimePreviewResult();
+      const result = await api(`/api/screens/${encodeURIComponent(screenId)}/preview?at=${at}`);
+      if (version !== pageVersion || previewToken !== timePreview.token) return;
+      timePreview.loading = false;
+      timePreview.result = result;
+      timePreview.error = "";
+      renderTimePreviewResult();
+      return;
+    }
     if (kind === "playlist") {
       const submitted = drafts.get("settings");
       const data = new FormData(form);
@@ -1100,6 +1340,7 @@ async function onSubmit(event) {
       });
       if (version !== pageVersion) return;
       if (drafts.get("settings") === submitted) drafts.delete("settings");
+      editor.notice = "";
       if (await loadRoute()) flash("排期已保存");
       return;
     }
@@ -1151,12 +1392,23 @@ async function onSubmit(event) {
     }
   } catch (error) {
     if (version !== pageVersion) return;
-    if (kind === "item") trackDraft(form, "保存失败，输入已保留。请重试：" + error.message);
+    if (kind === "time-preview") {
+      if (previewToken && previewToken !== timePreview.token) return;
+      timePreview.loading = false;
+      timePreview.result = null;
+      timePreview.error = error.message;
+      renderTimePreviewResult();
+    } else if (kind === "item") trackDraft(form, "保存失败，输入已保留。请重试：" + error.message);
     else if (kind === "add-item" || kind === "image-duration") {
       form.querySelector(".batch-error").textContent = error.message;
     } else showError(error.message);
   } finally {
-    if (submit) submit.disabled = false;
+    if (kind === "time-preview" && previewToken && previewToken === timePreview.token) {
+      timePreview.loading = false;
+    }
+    if (submit && (!previewToken || previewToken === timePreview.token)) {
+      submit.disabled = false;
+    }
   }
 }
 
@@ -1272,6 +1524,59 @@ async function onClick(event) {
       return;
     }
     if (state.view === "playlist" && (state.loading || editor.busy)) return;
+    if (action === "duplicate-playlist") {
+      const id = state.param;
+      const target = state.data;
+      if (!target || target.id !== id || button.disabled) return;
+      if (document.querySelector('.item button[type="submit"]:disabled, #playlist-form button[type="submit"]:disabled')) {
+        showError("请等当前排期保存完成后再试");
+        return;
+      }
+      if (drafts.size > 0 || editor.selection.size > 0) {
+        const message = drafts.size && editor.selection.size
+          ? "还有未保存的排期修改和待加入的素材，请先保存或清空后再复制为草稿"
+          : drafts.size
+            ? "还有未保存的排期修改，请先保存后再复制为草稿"
+            : "还有已勾选但未加入的素材，请先加入或清空后再复制为草稿";
+        showError(message);
+        return;
+      }
+      const current = editor;
+      current.busy = true;
+      button.disabled = true;
+      state.error = "";
+      const errNode = document.querySelector("#form-error");
+      if (errNode) {
+        errNode.hidden = true;
+        errNode.textContent = "";
+      }
+      try {
+        const created = await api(`/api/playlists/${encodeURIComponent(id)}/duplicate`, {
+          method: "POST",
+          body: {},
+        });
+        if (version !== pageVersion || state.view !== "playlist" || state.param !== id) return;
+        // The user may have edited the source while the server was making the copy.
+        if (hasPendingWork()) {
+          flash(`已创建停用的草稿「${created.name}」。当前修改已保留，可稍后从播放排期列表打开草稿。`);
+          return;
+        }
+        const notice = duplicateNotice(created);
+        clearWork();
+        editor.notice = notice;
+        state.param = created.id;
+        state.data = created;
+        state.error = "";
+        location.hash = `#/playlists/${created.id}`;
+        window.scrollTo(0, 0);
+        render();
+        flash(notice);
+      } finally {
+        current.busy = false;
+        button.disabled = false;
+      }
+      return;
+    }
     if (action === "delete-item") {
       const id = button.dataset.id;
       if (drafts.has(id) && !window.confirm("这条内容有未保存的修改，确定移除吗？")) return;
@@ -1485,11 +1790,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.querySelector("#items-empty").hidden = matches > 0;
     }
     if (event.target.name === "seconds") editor.seconds = event.target.value;
+    const previewForm = event.target.closest?.('form[data-form="time-preview"]');
+    if (previewForm) onTimePreviewInput(previewForm, event.target);
     const form = event.target.closest("form[data-form=item], #playlist-form");
     if (form) trackDraft(form);
   });
   document.body.addEventListener("click", onClick);
   document.body.addEventListener("change", (event) => {
+    const previewForm = event.target.closest?.('form[data-form="time-preview"]');
+    if (previewForm) onTimePreviewInput(previewForm, event.target);
     if (event.target.id === "add-order") {
       editor.order = event.target.value;
       const list = document.querySelector(".picker-list");
